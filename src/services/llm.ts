@@ -313,6 +313,7 @@ export const fetchWithRetry = async (url: string, options: any, retries = 3, sig
   let timedOut = false;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
+      void devLog(`http: ${String(url).slice(0, 60)} attempt ${attempt + 1}`);
       // A deadline, because there was none. A provider that accepts the connection and never
       // answers used to hang here forever — no throw, no catch, no error bubble, just a spinner.
       // Generous: prompt processing on a local 32B is genuinely slow, and killing a working
@@ -739,6 +740,14 @@ const base64Payload = (content: unknown): string => {
   return comma >= 0 ? s.slice(comma + 1) : s;
 };
 
+/** Bridge a diagnostic line to the process stderr. No-op outside Tauri. */
+async function devLog(line: string): Promise<void> {
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('dev_log', { line });
+  } catch { /* not in Tauri, or the command is unavailable — never break a send to log */ }
+}
+
 export const generateTextResponse = async ({ messages, modelConfig, profile, userName, attachedDocs, agent, tasks, recurringEvents, mode, canvasContent, isDeepThinking, agentPinnedMessages, onChunk, signal, appSettings, integrations, models, runIntegrationTools, browserContext, ambientContext, toolContext, memorySummary, relevantMemory, graphContext, knownProcedures, webRecall, goal, projectContext, voiceProfile }: any) => {
   if (!modelConfig) throw new Error('No model configured.');
   const { provider, endpoint, modelId, contextLimit, apiKey } = modelConfig;
@@ -762,6 +771,7 @@ export const generateTextResponse = async ({ messages, modelConfig, profile, use
         window.dispatchEvent(new CustomEvent(name, { detail: { model: modelConfig.name, ...detail } }));
       } catch { /* non-DOM host (tests) — never let telemetry break a send */ }
     };
+    void devLog('llm: ensuring engine');
     announce('docent:engine-checking');
     // BOUNDED. Swapping engines unloads one multi-gigabyte model and loads another, and
     // `start_local_model` blocks until the new one is serving. With no deadline that await simply
@@ -787,6 +797,7 @@ export const generateTextResponse = async ({ messages, modelConfig, profile, use
         setTimeout(() => { swapTimedOut = true; resolve({ switched: false, reason: 'unavailable' }); }, SWAP_TIMEOUT_MS),
       ),
     ]);
+    void devLog(`llm: engine ready (${'switched' in result && result.switched ? 'switched' : ('reason' in result ? result.reason : '?')})`);
     if (swapTimedOut) {
       console.warn('[llm] engine swap timed out; sending to whatever is currently loaded');
     }
