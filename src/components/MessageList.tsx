@@ -26,12 +26,21 @@ interface MessageListProps {
   messagesEndRef: React.RefObject<HTMLDivElement | null>;
   onRenderMessage: (msg: any) => React.ReactNode;
   onToast: (msg: string) => void;
+  /**
+   * True when the composer FLOATS over this list rather than sitting beside it as a sibling.
+   *
+   * In that layout the list has to reserve the composer's height at the bottom, or the last
+   * message can never scroll clear of it — it just fades into the mask and the user sees their
+   * own reply half-covered by the input box. Docked mode is a flex sibling and needs no inset.
+   */
+  composerOverlay?: boolean;
   /** Send a prompt as the user — enables grounded quick-action chips under the opening reply. */
   onSendPrompt?: (text: string) => void;
   hideEmptyState?: boolean;
 }
 
 export function MessageList({
+  composerOverlay = false,
   activeMessages,
   isGenerating,
   activeAssistant,
@@ -139,7 +148,7 @@ export function MessageList({
         </button>
       )}
 
-      <div ref={scrollContainerRef} onScroll={checkScroll} className="flex-1 overflow-y-auto p-3 lg:p-4 no-scrollbar scroll-smooth [mask-image:linear-gradient(to_bottom,black_0%,black_calc(100%-144px),transparent_calc(100%-16px))]">
+      <div ref={scrollContainerRef} onScroll={checkScroll} className={`flex-1 overflow-y-auto p-3 lg:p-4 no-scrollbar scroll-smooth [mask-image:linear-gradient(to_bottom,black_0%,black_calc(100%-144px),transparent_calc(100%-16px))] ${composerOverlay ? 'pb-44' : ''}`}>
         {activeChatId && activeMessages.length > 0 ? (
           <div className="max-w-3xl mx-auto space-y-3 pb-36">
             {activeMessages.flatMap((msg, idx) => {

@@ -207,6 +207,7 @@ export function ChatPanel({
           {/* The conversation. An empty thread just shows the composer — the
               Home tab is the app's landing surface, so chat has no separate hero. */}
           <MessageList
+            composerOverlay={!docked}
             activeMessages={p.activeMessages}
             isGenerating={p.isGenerating}
             activeAssistant={p.activeAssistant}

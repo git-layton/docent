@@ -3400,7 +3400,11 @@ const handleSendMessage = async () => {
               <div className="flex items-center gap-2"><Code className="w-4 h-4 text-accent" /><span className="text-xs font-bold text-ink-2">{(lang || 'CODE').toUpperCase()} Snippet</span></div>
               <button onClick={() => { useUIStore.getState().setCanvasContent({ id: generateId('art'), language: lang, content: code, title: 'Extracted Artifact', type: 'code', isStandalone: false, history: [{ timestamp: Date.now(), content: code }], historyIndex: 0 }); useUIStore.getState().setGenerationMode('code'); useUIStore.getState().setCanvasTab('code'); useTaskStore.getState().setShowPlanner(false); }} className="px-3 py-1.5 bg-panel border border-edge rounded-lg text-[10px] font-black uppercase tracking-widest text-accent hover:bg-accent-soft/40 transition-all shadow-sm">Open in Canvas</button>
             </div>
-            <div className="p-4 bg-inset text-ink-2 text-xs font-mono overflow-hidden"><pre><code>{codePreview}</code></pre></div>
+            {/* overflow-x-AUTO, not hidden. A shell command wider than the panel was clipped mid-word
+                with no way to read or copy the rest — and the ⌘⇧F panel is 400px, so that is most
+                commands. Wide content in a narrow column has to scroll; hiding it silently is the
+                one option that helps nobody. */}
+            <div className="p-4 bg-inset text-ink-2 text-xs font-mono overflow-x-auto"><pre className="min-w-0"><code>{codePreview}</code></pre></div>
           </div>
         );
       }
