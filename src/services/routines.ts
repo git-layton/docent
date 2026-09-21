@@ -20,7 +20,12 @@ import { useReceiptStore } from './receipts';
 export type RoutineTrigger =
   | { kind: 'daily'; hour: number; minute: number }
   | { kind: 'weekly'; dayOfWeek: number; hour: number; minute: number }
-  | { kind: 'mailWatch'; everyMinutes?: number };
+  | { kind: 'mailWatch'; everyMinutes?: number }
+  // Same polling shape as mailWatch, pointed at Messages instead of the mailbox. Separate kind
+  // rather than a flag on mailWatch because the two poll different stores at different costs —
+  // IMAP is a network round-trip per account, chat.db is a local query — and a shared kind would
+  // make one of those cadences wrong.
+  | { kind: 'messagesWatch'; everyMinutes?: number };
 
 export interface Routine {
   id: string;
@@ -29,7 +34,7 @@ export interface Routine {
   /** mailReport is legacy shorthand for a mail-only digest; digest is the flexible form. */
   action: 'mailReport' | 'mailFlag' | 'digest' | 'messagesBacklog';
   /** For digest: which read-only sources to gather before summarizing. */
-  sources?: { mail?: boolean; calendar?: boolean; notes?: boolean };
+  sources?: { mail?: boolean; calendar?: boolean; notes?: boolean; messages?: boolean };
   /** For digest: the user's own instruction for what to make of the gathered data. */
   instruction?: string;
   /** For digest: also write the briefing to the agent's memory so Docent can REFERENCE it later
@@ -66,7 +71,7 @@ export interface RoutineResult { filedTitle: string | null }
 export interface ProposedRoutine {
   name: string;
   action: 'digest' | 'mailFlag' | 'messagesBacklog';
-  sources?: { mail?: boolean; calendar?: boolean; notes?: boolean };
+  sources?: { mail?: boolean; calendar?: boolean; notes?: boolean; messages?: boolean };
   fromContains?: string;
   subjectContains?: string;
   trigger: RoutineTrigger;
@@ -122,7 +127,9 @@ export function detectRoutineIntent(text: string): ProposedRoutine | null {
   const mentionsMail = /\b(e?mails?|inbox|messages?)\b/i.test(t);
   const mentionsCal = /\b(calendar|schedule|events?|meetings?|agenda)\b/i.test(t);
   const mentionsNotes = /\bnotes?\b/i.test(t);
-  if (!mentionsMail && !mentionsCal && !mentionsNotes) return null;
+  // Unambiguous chat words only. Bare "messages" stays with mail, where it already was.
+  const CHAT_APP = /\b(imessages?|texts?|text\s+messages?|sms)\b/i;
+  if (!mentionsMail && !mentionsCal && !mentionsNotes && !CHAT_APP.test(t)) return null;
 
   // Reject explicit requests to create/add items so they don't get misclassified as a digest routine.
   const isCreateIntent = /\b(add|create|new|book|schedule)\b.*?\b(event|meeting|reminder|task)\b/i.test(t);
@@ -154,6 +161,37 @@ export function detectRoutineIntent(text: string): ProposedRoutine | null {
         filing: 'archive',      // every issue kept — never supersede a source
         saveToMemory: true,     // the whole point: it lands in the knowledge base
         summary: `${cadence} for mail ${label}, read it in full, and file each one into your knowledge base.`,
+      };
+    }
+  }
+
+  // Follow a CHAT thread into the knowledge base. Checked after the mail branch because the
+  // mail detector already matches the bare word "messages", and most people saying "messages"
+  // alongside "inbox" or "email" mean mail. Only the unambiguous chat words route here —
+  // iMessage, texts, SMS — so this never steals a mail request; the cost of being wrong in that
+  // direction is a routine that polls the wrong store and quietly captures nothing.
+  if (FOLLOW.test(t) && CHAT_APP.test(t)) {
+    const target = parseWatchTarget(t);
+    if (target.fromContains) {
+      const { hour, minute } = parseTime(t);
+      // chat.db is a LOCAL sqlite read, not a network round-trip per account, so a frequent poll
+      // is cheap here in a way it never is for IMAP — but still daily unless immediacy is asked
+      // for, because a capture routine is about keeping, not about being interrupted.
+      const trigger: RoutineTrigger = URGENT.test(t)
+        ? { kind: 'messagesWatch', everyMinutes: 5 }
+        : { kind: 'daily', hour, minute };
+      const cadence = URGENT.test(t)
+        ? 'Check every 5 min'
+        : `Check once a day at ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+      return {
+        name: `Follow messages from “${target.fromContains}”`,
+        action: 'messagesBacklog',
+        sources: { messages: true },
+        fromContains: target.fromContains,
+        trigger,
+        filing: 'archive',   // a thread is a running record; superseding it destroys the point
+        saveToMemory: true,
+        summary: `${cadence} for messages from “${target.fromContains}” and file them into your knowledge base.`,
       };
     }
   }
@@ -220,8 +258,14 @@ export function isDue(r: Routine, now: number): boolean {
     if (slotMs > now) slotMs -= 7 * 24 * 60 * 60 * 1000;
     return (r.lastRunAt ?? 0) < slotMs;
   }
-  const every = Math.max(1, r.trigger.everyMinutes ?? 5) * 60_000;
-  return now - (r.lastRunAt ?? 0) >= every;
+  // Interval triggers (mailWatch, messagesWatch). Named explicitly rather than left as a
+  // fallthrough: a future trigger kind that needs real scheduling would otherwise inherit
+  // "poll every 5 minutes" by accident and appear to work.
+  if (r.trigger.kind === 'mailWatch' || r.trigger.kind === 'messagesWatch') {
+    const every = Math.max(1, r.trigger.everyMinutes ?? 5) * 60_000;
+    return now - (r.lastRunAt ?? 0) >= every;
+  }
+  return false;
 }
 
 /** PURE — does a mail header match a mailFlag routine's filters? Empty filters never match all. */

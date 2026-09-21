@@ -7,6 +7,7 @@ import {
   shouldWriteMemory,
   matchesWatch,
   detectRoutineIntent,
+  isDue,
   type Routine,
 } from '../../services/routines'
 
@@ -251,5 +252,56 @@ describe('detectRoutineIntent — following a source', () => {
 
   it('leaves one-off requests alone', () => {
     expect(detectRoutineIntent('summarize this email for me')).toBeNull()
+  })
+})
+
+// ─── Following a chat thread ─────────────────────────────────────────────────
+//
+// "Make sure to note anything from these messages." Until now there was no trigger that could
+// fire on new messages at all — the kinds were daily, weekly and mailWatch — so a Messages
+// capture could only ever run on a clock, never on arrival.
+describe('detectRoutineIntent — following messages', () => {
+  it('proposes a messages capture for unambiguous chat words', () => {
+    const p = detectRoutineIntent('capture the texts from Taylor into my knowledge base')!
+    expect(p).toBeTruthy()
+    expect(p.action).toBe('messagesBacklog')
+    expect(p.fromContains).toMatch(/Taylor/i)
+    expect(p.saveToMemory).toBe(true)
+    expect(p.filing).toBe('archive')
+  })
+
+  it('polls on arrival only when immediacy is actually asked for', () => {
+    const daily = detectRoutineIntent('capture the texts from Taylor')!
+    expect(daily.trigger.kind).toBe('daily')
+    const urgent = detectRoutineIntent('capture texts from Taylor and tell me immediately')!
+    expect(urgent.trigger.kind).toBe('messagesWatch')
+  })
+
+  it('does NOT steal a mail request that happens to say "messages"', () => {
+    // The mail detector already matches the bare word "messages"; routing those to chat.db would
+    // silently capture nothing from a mailbox the user was pointing at.
+    const p = detectRoutineIntent('capture the newsletter from Breaking Points in my email')!
+    expect(p.action).toBe('digest')
+  })
+
+  it('needs someone to follow', () => {
+    expect(detectRoutineIntent('capture my texts')?.action).not.toBe('messagesBacklog')
+  })
+})
+
+describe('isDue — interval triggers', () => {
+  const base = { id: 'r', name: 'n', action: 'messagesBacklog' as const, ownerId: 'o', enabled: true, createdAt: 0 }
+
+  it('fires a messagesWatch on its interval', () => {
+    const now = Date.now()
+    const r: any = { ...base, trigger: { kind: 'messagesWatch', everyMinutes: 5 }, lastRunAt: now - 6 * 60_000 }
+    expect(isDue(r, now)).toBe(true)
+    expect(isDue({ ...r, lastRunAt: now - 60_000 }, now)).toBe(false)
+  })
+
+  it('an unknown trigger kind never fires by accident', () => {
+    // The interval branch used to be a fallthrough, so any future kind would silently inherit
+    // "poll every 5 minutes" and look like it worked.
+    expect(isDue({ ...base, trigger: { kind: 'someday' } } as any, Date.now())).toBe(false)
   })
 })

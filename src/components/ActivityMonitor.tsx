@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Activity, ChevronDown, ChevronUp, Cpu, MemoryStick, Wifi, WifiOff, X, Trash2, Terminal, Gauge, AlertTriangle, Moon, Loader2 } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
+import { RoutinesCard } from './RoutinesCard';
 import { useUIStore } from '../store/useUIStore';
 import { useAgentStore } from '../store/useAgentStore';
 import { useMemoryStore } from '../store/useMemoryStore';
@@ -512,6 +513,12 @@ export function ActivityPanel({ messages, systemPromptLen, limit, health, onRunD
             )}
           </div>
         </div>
+
+        {/* Automations — moved here from PlannerPanel, which is on the retire list. Routines are
+            long-lived background work whose results land in the Inbox, so they belong beside the
+            other "what is Docent doing" surfaces rather than inside a panel about tasks — and
+            certainly not inside one that is going away. */}
+        <RoutinesCard assistants={assistants} />
 
         {/* Console / logs */}
         <div className="flex min-h-0 flex-1 flex-col space-y-3">
