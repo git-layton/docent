@@ -45,6 +45,7 @@ allow = [
   "delete_graph_node",
   "delete_memory_file",
   "delete_model",
+  "dev_log",
   "download_model",
   "embed_text",
   "eventkit_authorization_status",

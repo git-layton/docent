@@ -448,6 +448,17 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
   // Which stage of a turn is in flight. Only read when the turn watchdog fires, so a hang reports
   // WHERE it hung instead of just that it did — the difference between a bug report and a mystery.
   const turnStageRef = useRef<string>('idle');
+  /**
+   * Record which stage of a turn is running, in a place that can be read from OUTSIDE the app.
+   *
+   * console.log never leaves the webview — not to the terminal, not to the unified log, not to a
+   * redirected stdout. Stage labels written with console.error were therefore invisible to exactly
+   * the person trying to diagnose a hang. Rust's stderr is readable, so every stage goes there.
+   */
+  const markStage = useCallback((stage: string) => {
+    turnStageRef.current = stage;
+    invoke('dev_log', { line: `turn: ${stage}` }).catch(() => {});
+  }, []);
   // Per-chat generation helpers (paired with generatingChats above).
   //  • isChatGenerating — is THIS chat mid-stream? (drives that chat's composer/stop button)
   //  • setChatGenerating — flip one chat's flag without disturbing the others (stable identity)
@@ -2334,7 +2345,7 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
     const TURN_TIMEOUT_MS = 300_000;
     const turnWatchdog = setTimeout(() => {
       if (!abortControllersRef.current.get(chatId)) return; // already finished
-      console.error(`[turn] no completion after ${TURN_TIMEOUT_MS / 1000}s — stage: ${turnStageRef.current}`);
+      void invoke('dev_log', { line: `TURN TIMED OUT after ${TURN_TIMEOUT_MS / 1000}s at stage: ${turnStageRef.current}` }).catch(() => {});
       try { _controller.abort(); } catch { /* best effort */ }
       useChatStore.getState().setMessages((prev: Record<string, any[]>) => {
         const msgs = prev[chatId] ?? [];
@@ -2349,10 +2360,10 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
       });
       setChatGenerating(chatId, false);
     }, TURN_TIMEOUT_MS);
-    turnStageRef.current = 'starting';
+    markStage('starting');
 
     try {
-      turnStageRef.current = 'routing';
+      markStage('routing');
       const history = [...historyToPass, userMsg];
       const inputLower = userMsg.content.toLowerCase();
       let toolUsed = null;
@@ -2472,7 +2483,7 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
         // Scoped to retrieval routes on purpose: "rewrite this paragraph" makes no claim on
         // the library, and answering it with "nothing in your library covers this" would be
         // both wrong and insulting.
-        turnStageRef.current = 'evidence check';
+        markStage('evidence check');
         if (isRetrievalRoute(primaryToolRoute)) {
           // Attached docs are live evidence: a screen read, an open page, a dropped file. They are
           // not library retrieval, so blocksFromSources never sees them — which is how the gate
@@ -2703,6 +2714,11 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
           ? { pageContent: _browserActiveTab.content, url: _browserActiveTab.url, title: _browserActiveTab.title }
           : undefined;
 
+        // The boundary that matters: everything before this is Docent's own work, everything
+        // after is the model. A hang reported at 'sending to model' means the engine; anything
+        // earlier means the request never left the app. Those are different bugs and it took a
+        // day of sampling processes to tell them apart by hand.
+        markStage('sending to model');
         const response = await generateTextResponse({
             messages: messagesForLLM,
             modelConfig: _selectedModel,
@@ -2716,7 +2732,7 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
             canvasContent: _canvasContent,
             isDeepThinking: _isDeepThinking,
             agentPinnedMessages: _agentPinnedMessagesForPrompt,
-            onChunk: (c: string) => { turnStageRef.current = 'receiving'; handleChunk(c); },
+            onChunk: (c: string) => { if (turnStageRef.current !== 'receiving') markStage('receiving'); handleChunk(c); },
             signal: _controller.signal,
             appSettings: _appSettings,
             integrations: _integrations,
@@ -2791,6 +2807,7 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
       // Cleared on EVERY exit — success, error, abort. A surviving timer would fire minutes later
       // and overwrite a perfectly good reply with a failure notice.
       clearTimeout(turnWatchdog);
+      if (turnStageRef.current !== 'idle') markStage('done');
       turnStageRef.current = 'idle';
       // Clear + drop our controller, unless a newer send already took over this chat's slot.
       if (abortControllersRef.current.get(chatId) === _controller) {

@@ -1567,6 +1567,22 @@ fn embed_text(text: String) -> Result<Vec<f32>, String> {
 ///
 /// Query and candidates are embedded together in a single call so the model is loaded once and the
 /// batch is amortised.
+/// Write a line from the frontend to the process's stderr.
+///
+/// The webview's console is invisible to anything outside the app — `console.log` never reaches
+/// the terminal, the unified log, or a redirected stdout. So a turn that hangs in JavaScript left
+/// no trace anywhere a developer could read, and the stage labels added to diagnose exactly that
+/// were written with console.error and went straight into the void.
+///
+/// Rust's eprintln DOES land in a captured stderr, which is how the screen-read path was finally
+/// diagnosed. This gives the frontend the same privilege.
+#[tauri::command]
+fn dev_log(line: String) {
+    // Truncated: a runaway caller should not be able to fill a log file with one message.
+    let line: String = line.chars().take(400).collect();
+    eprintln!("[ui] {line}");
+}
+
 #[tauri::command]
 fn rank_by_similarity(query: String, texts: Vec<String>) -> Result<Vec<f32>, String> {
     if texts.is_empty() {
@@ -5510,6 +5526,7 @@ pub fn run() {
             permissions::open_privacy_settings,
             permissions::notify_user,
             rank_by_similarity,
+            dev_log,
             apps::list_installed_apps,
             apps::launch_app,
             permissions::accessibility_authorized,
