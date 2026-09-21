@@ -431,19 +431,27 @@ pub fn render(nodes: &[AxNode], depth: usize, out: &mut String) {
 /// words accurately and only loses the shape.
 #[cfg(target_os = "macos")]
 pub fn structured_text(pid: i32) -> Option<String> {
+    // Says WHY it declined, every time. Falling back to OCR silently meant the screen read logged
+    // `source=ocr` on every single call with no way to tell whether the grant was missing, the app
+    // published no tree, or the tree was empty — three different problems with one symptom.
     if !crate::permissions::accessibility_authorized() {
+        eprintln!("[ax] declined: Docent does not hold the Accessibility grant");
         return None;
     }
     let parsed = tree_for(pid);
     if parsed.is_empty() {
+        eprintln!("[ax] declined: pid {pid} published no accessibility tree");
         return None;
     }
     let mut out = String::new();
     render(&parsed, 0, &mut out);
+    let chars = out.trim().chars().count();
     // A couple of stray labels is worse than nothing — it reads as "I looked and saw almost
     // nothing", which is a misleading thing for the model to believe about a full window.
-    if out.trim().chars().count() < 40 {
+    if chars < 40 {
+        eprintln!("[ax] declined: pid {pid} yielded only {chars} chars ({} elements)", count(&parsed));
         return None;
     }
+    eprintln!("[ax] using accessibility: {} elements, {chars} chars", count(&parsed));
     Some(out)
 }

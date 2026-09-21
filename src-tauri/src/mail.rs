@@ -145,10 +145,102 @@ pub struct MailHeader {
     flagged: bool,
 }
 
-/// Fetch the most recent `limit` headers from INBOX (ENVELOPE + flags only — cheap, no bodies).
+/// Decode RFC 2047 "encoded-word" header text: `=?UTF-8?Q?Hi_there?=` -> `Hi there`.
 ///
-/// NOTE: subjects/sender names are decoded as lossy UTF-8 for now; MIME encoded-word subjects
-/// (`=?UTF-8?B?…?=`) will look raw until we add a decoder or fetch+parse full headers.
+/// IMAP ENVELOPE hands back raw header bytes, so any non-ASCII subject or sender name arrives
+/// still encoded. Reading them as lossy UTF-8 put things like
+///
+///     =?UTF-8?Q?Open_Up!_=F0=9F=93=A9_New_Deals_Just_Dropped?=
+///
+/// straight into the inbox list — and now into the mail capability, which feeds those subjects to
+/// the model, so it would be reasoning over mojibake as well as displaying it.
+///
+/// Written out rather than pulled from mail_parser because only this one transformation is needed
+/// and it is worth having under test: the failure mode is silent and cosmetic-looking right up
+/// until a model quotes it back at you.
+pub fn decode_mime_header(raw: &str) -> String {
+    use base64::Engine;
+
+    // Adjacent encoded-words separated only by whitespace are one run; the whitespace between them
+    // is an artifact of line folding and must be dropped, or every decoded subject gains stray
+    // spaces mid-word.
+    let mut out = String::new();
+    let mut rest = raw;
+    let mut last_was_encoded = false;
+
+    while let Some(start) = rest.find("=?") {
+        let (before, tail) = rest.split_at(start);
+        // Whitespace between two encoded words is padding, not content.
+        if !(last_was_encoded && before.trim().is_empty() && !before.is_empty()) {
+            out.push_str(before);
+        }
+
+        // =?charset?encoding?payload?=
+        let body = &tail[2..];
+        let Some(c1) = body.find('?') else { out.push_str(tail); return out };
+        let after_charset = &body[c1 + 1..];
+        let Some(c2) = after_charset.find('?') else { out.push_str(tail); return out };
+        let encoding = after_charset[..c2].to_ascii_uppercase();
+        let payload_and_rest = &after_charset[c2 + 1..];
+        let Some(end) = payload_and_rest.find("?=") else { out.push_str(tail); return out };
+        let payload = &payload_and_rest[..end];
+
+        let decoded: Option<String> = match encoding.as_str() {
+            "B" => base64::engine::general_purpose::STANDARD
+                .decode(payload)
+                .ok()
+                .map(|b| String::from_utf8_lossy(&b).to_string()),
+            "Q" => {
+                // Q-encoding is quoted-printable with one extra rule: `_` means space.
+                let mut bytes: Vec<u8> = Vec::with_capacity(payload.len());
+                let mut chars = payload.bytes().peekable();
+                while let Some(b) = chars.next() {
+                    match b {
+                        b'_' => bytes.push(b' '),
+                        b'=' => {
+                            let h1 = chars.next();
+                            let h2 = chars.next();
+                            match (h1, h2) {
+                                (Some(a), Some(c)) => {
+                                    let hex = [a, c];
+                                    match u8::from_str_radix(&String::from_utf8_lossy(&hex), 16) {
+                                        Ok(v) => bytes.push(v),
+                                        // Malformed escape: keep it literally rather than losing it.
+                                        Err(_) => { bytes.push(b'='); bytes.push(a); bytes.push(c); }
+                                    }
+                                }
+                                _ => bytes.push(b'='),
+                            }
+                        }
+                        other => bytes.push(other),
+                    }
+                }
+                Some(String::from_utf8_lossy(&bytes).to_string())
+            }
+            _ => None,
+        };
+
+        match decoded {
+            Some(text) => { out.push_str(&text); last_was_encoded = true; }
+            None => {
+                // Unknown encoding, or a payload that will not decode: put back the WHOLE
+                // encoded-word, not just its payload. Echoing only the payload silently ate the
+                // `=?charset?enc?` prefix, so an undecodable header came out mangled rather than
+                // merely undecoded — worse than leaving it alone, which was the entire point of
+                // this branch.
+                let word_len = 2 + c1 + 1 + c2 + 1 + end + 2;
+                out.push_str(&tail[..word_len]);
+                last_was_encoded = false;
+            }
+        }
+        rest = &payload_and_rest[end + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Fetch the most recent `limit` headers from INBOX (ENVELOPE + flags only — cheap, no bodies).
+
 #[tauri::command]
 pub async fn mail_fetch_recent(
     provider: String,
@@ -188,7 +280,7 @@ pub async fn mail_fetch_recent(
             let env = msg.envelope();
             let subject = env
                 .and_then(|e| e.subject)
-                .map(|b| String::from_utf8_lossy(b).trim().to_string())
+                .map(|b| decode_mime_header(String::from_utf8_lossy(b).trim()))
                 .unwrap_or_default();
             let date = env
                 .and_then(|e| e.date)
@@ -200,7 +292,7 @@ pub async fn mail_fetch_recent(
                 .map(|a| {
                     let name = a
                         .name
-                        .map(|b| String::from_utf8_lossy(b).trim().to_string())
+                        .map(|b| decode_mime_header(String::from_utf8_lossy(b).trim()))
                         .unwrap_or_default();
                     let mbox = a
                         .mailbox
@@ -295,7 +387,7 @@ pub async fn mail_search(
             let env = msg.envelope();
             let subject = env
                 .and_then(|e| e.subject)
-                .map(|b| String::from_utf8_lossy(b).trim().to_string())
+                .map(|b| decode_mime_header(String::from_utf8_lossy(b).trim()))
                 .unwrap_or_default();
             let date = env
                 .and_then(|e| e.date)
@@ -307,7 +399,7 @@ pub async fn mail_search(
                 .map(|a| {
                     let name = a
                         .name
-                        .map(|b| String::from_utf8_lossy(b).trim().to_string())
+                        .map(|b| decode_mime_header(String::from_utf8_lossy(b).trim()))
                         .unwrap_or_default();
                     let mbox = a
                         .mailbox
@@ -726,3 +818,63 @@ pub async fn mail_send(
     .map_err(|e| format!("mail task failed: {e}"))?
 }
 
+
+#[cfg(test)]
+mod header_decode_tests {
+    use super::decode_mime_header;
+
+    #[test]
+    fn decodes_the_subject_that_was_showing_raw_in_the_inbox() {
+        // Copied from the running app's inbox list.
+        assert_eq!(
+            decode_mime_header("=?UTF-8?Q?Open_Up!_=F0=9F=93=A9_New_Deals_Just_Dropped?="),
+            "Open Up! 📩 New Deals Just Dropped",
+        );
+    }
+
+    #[test]
+    fn decodes_base64_encoded_words() {
+        assert_eq!(decode_mime_header("=?UTF-8?B?SGVsbG8gd29ybGQ=?="), "Hello world");
+    }
+
+    #[test]
+    fn underscore_is_a_space_in_Q_encoding_but_not_elsewhere() {
+        // The rule that separates Q-encoding from plain quoted-printable.
+        assert_eq!(decode_mime_header("=?UTF-8?Q?a_b?="), "a b");
+        assert_eq!(decode_mime_header("plain_text"), "plain_text");
+    }
+
+    #[test]
+    fn joins_adjacent_encoded_words_without_inserting_a_space() {
+        // Long headers are folded into several encoded-words; the whitespace between them is an
+        // artifact of folding, not content. Keeping it puts a space inside a word.
+        assert_eq!(decode_mime_header("=?UTF-8?Q?Hello?= =?UTF-8?Q?World?="), "HelloWorld");
+    }
+
+    #[test]
+    fn keeps_the_space_between_an_encoded_word_and_plain_text() {
+        // The previous rule must not eat real spaces in mixed headers.
+        assert_eq!(decode_mime_header("=?UTF-8?Q?Re=3A?= your invoice"), "Re: your invoice");
+    }
+
+    #[test]
+    fn passes_ordinary_subjects_through_untouched() {
+        assert_eq!(decode_mime_header("Reserve your ride in advance"), "Reserve your ride in advance");
+        assert_eq!(decode_mime_header(""), "");
+    }
+
+    #[test]
+    fn shows_the_original_rather_than_nothing_when_it_cannot_decode() {
+        // A blank subject is worse than a visibly odd one — it looks like the mail has no subject.
+        let weird = "=?UTF-8?X?unknown-encoding?=";
+        assert_eq!(decode_mime_header(weird), weird);
+        assert!(!decode_mime_header("=?UTF-8?B?!!!not-base64!!!?=").is_empty());
+    }
+
+    #[test]
+    fn never_panics_on_a_truncated_or_malformed_header() {
+        for junk in ["=?", "=?UTF-8?", "=?UTF-8?Q?", "=?UTF-8?Q?abc", "=?=?=?", "=?UTF-8?Q?=?="] {
+            let _ = decode_mime_header(junk);
+        }
+    }
+}

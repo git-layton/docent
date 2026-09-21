@@ -5608,6 +5608,28 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error building tauri application")
         .run(|app_handle, event| {
+            // Reap the engine when Docent exits.
+            //
+            // llama-server is spawned as a plain child and never waited on, so quitting the app
+            // left it resident — a 12B model is several GB, a 32B over thirty, held until the user
+            // finds and kills it by hand, which they have no reason to know they must do.
+            //
+            // SIGTERM first so it can close its port cleanly; a stale listener on 8080 is what
+            // makes the NEXT launch fail to bind. Then SIGKILL, because a model mid-inference can
+            // take seconds to notice a term and Exit will not wait for it.
+            if matches!(event, tauri::RunEvent::Exit) {
+                use tauri::Manager;
+                if let Some(pid) = app_handle
+                    .try_state::<LlamaState>()
+                    .and_then(|s| *s.pid.lock().unwrap_or_else(|e| e.into_inner()))
+                {
+                    eprintln!("[engine] reaping llama-server pid {pid} on exit");
+                    let _ = std::process::Command::new("kill").args(["-TERM", &pid.to_string()]).status();
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                    let _ = std::process::Command::new("kill").args(["-KILL", &pid.to_string()]).status();
+                }
+            }
+
             // Dock icon click on macOS — restore main window if nothing visible
             if let tauri::RunEvent::Reopen { has_visible_windows, .. } = event {
                 if !has_visible_windows {
