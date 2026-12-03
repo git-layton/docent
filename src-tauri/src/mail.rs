@@ -150,7 +150,12 @@ pub struct MailHeader {
 /// IMAP ENVELOPE hands back raw header bytes, so any non-ASCII subject or sender name arrives
 /// still encoded. Reading them as lossy UTF-8 put things like
 ///
-///     =?UTF-8?Q?Open_Up!_=F0=9F=93=A9_New_Deals_Just_Dropped?=
+/// ```text
+/// =?UTF-8?Q?Open_Up!_=F0=9F=93=A9_New_Deals_Just_Dropped?=
+/// ```
+///
+/// (fenced as `text`, not indented — an indented block in a doc comment is a RUST code block to
+/// rustdoc, which then tries to compile an encoded-word as source and fails the doctest run)
 ///
 /// straight into the inbox list — and now into the mail capability, which feeds those subjects to
 /// the model, so it would be reasoning over mojibake as well as displaying it.

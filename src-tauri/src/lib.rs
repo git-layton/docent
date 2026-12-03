@@ -1138,6 +1138,9 @@ fn parse_memory_importance(content: &str) -> f32 {
     score.clamp(0.05, 1.0)
 }
 
+/// Below this a fragment is usually a stray heading; short notes are still kept whole (see end).
+const MIN_CHUNK_CHARS: usize = 20;
+
 /// Split document text into embeddable chunks.
 fn chunk_text(content: &str) -> Vec<String> {
     let body = strip_frontmatter(content);
@@ -1153,17 +1156,24 @@ fn chunk_text(content: &str) -> Vec<String> {
         };
         if section.len() <= 1200 {
             let trimmed = section.trim().to_string();
-            if trimmed.len() >= 60 {
+            if trimmed.len() >= MIN_CHUNK_CHARS {
                 chunks.push(trimmed);
             }
         } else {
             // Split long sections by blank lines
             for para in section.split("\n\n") {
                 let trimmed = para.trim().to_string();
-                if trimmed.len() >= 60 {
+                if trimmed.len() >= MIN_CHUNK_CHARS {
                     chunks.push(trimmed);
                 }
             }
+        }
+    }
+    // A short note is still a note: never let a whole file become unsearchable.
+    if chunks.is_empty() {
+        let whole = body.trim();
+        if !whole.is_empty() {
+            chunks.push(whole.to_string());
         }
     }
     chunks
@@ -1272,7 +1282,7 @@ fn init_file_watcher() {
                 }
             };
             let pending: Vec<String> = conn
-                .prepare("SELECT file_path FROM pending_index WHERE status = 'pending' LIMIT 10")
+                .prepare("SELECT file_path FROM pending_index WHERE status = 'pending' ORDER BY queued_at LIMIT 10")
                 .and_then(|mut s| {
                     s.query_map([], |r| r.get(0))
                         .map(|it| it.flatten().collect())
@@ -1287,7 +1297,26 @@ fn init_file_watcher() {
             for file_path in pending {
                 let content = match std::fs::read_to_string(&file_path) {
                     Ok(c) => c,
-                    Err(_) => continue,
+                    Err(e) => {
+                        if !std::path::Path::new(&file_path).exists() {
+                            // Gone: forget it entirely, including any stale vectors.
+                            let _ = conn.execute(
+                                "DELETE FROM brain_vectors WHERE file_path = ?1",
+                                rusqlite::params![&file_path],
+                            );
+                            let _ = conn.execute(
+                                "DELETE FROM pending_index WHERE file_path = ?1",
+                                rusqlite::params![&file_path],
+                            );
+                        } else {
+                            eprintln!("[embedder] unreadable, parking {file_path}: {e}");
+                            let _ = conn.execute(
+                                "UPDATE pending_index SET status='error' WHERE file_path=?1",
+                                rusqlite::params![&file_path],
+                            );
+                        }
+                        continue;
+                    }
                 };
                 let mtime = std::fs::metadata(&file_path)
                     .ok()
@@ -1317,7 +1346,11 @@ fn init_file_watcher() {
                     match guard.embed(texts, None) {
                         Ok(e) => e,
                         Err(e) => {
-                            eprintln!("[embedder] embed error: {e}");
+                            eprintln!("[embedder] embed error, parking {file_path}: {e}");
+                            let _ = conn.execute(
+                                "UPDATE pending_index SET status='error' WHERE file_path=?1",
+                                rusqlite::params![&file_path],
+                            );
                             continue;
                         }
                     }
@@ -6423,11 +6456,29 @@ mod tests {
     // ── chunk_text ────────────────────────────────────────────────────────────
 
     #[test]
-    fn test_chunk_text_skips_short_content() {
-        // Content shorter than 60 chars per chunk should produce no chunks
+    fn test_chunk_text_keeps_short_notes_whole() {
+        // This test used to assert the OPPOSITE — that content under 60 chars produced no chunks
+        // at all. That threshold was picked to skip stray headings, but it also silently dropped
+        // every genuinely short note: "Call dentist Tuesday" is 20 characters, produced zero
+        // chunks, and so was never embedded and never searchable. The file looked indexed and
+        // simply could not be found, which is the worst shape a bug can take in a knowledge base.
+        //
+        // A short note is still a note. Fragments below MIN_CHUNK_CHARS are still skipped, but a
+        // file that ends up with nothing keeps its whole body rather than vanishing.
         let content = "---\ntags: [test]\n---\nShort.";
         let chunks = chunk_text(content);
-        assert!(chunks.is_empty(), "Short content should produce no chunks");
+        assert_eq!(chunks, vec!["Short.".to_string()]);
+    }
+
+    #[test]
+    fn test_chunk_text_drops_stray_fragments_when_real_content_exists() {
+        // The fallback above must not become a licence to keep noise: when a document has real
+        // sections, a sub-threshold fragment is still dropped.
+        let long = "B".repeat(100);
+        let content = format!("# Hi\n\n{}\n\n# X\n\ntiny", long);
+        let chunks = chunk_text(&content);
+        assert!(chunks.iter().any(|c| c.contains(&long)));
+        assert!(!chunks.iter().any(|c| c.trim() == "tiny"));
     }
 
     #[test]

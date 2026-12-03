@@ -501,8 +501,24 @@ export const buildSystemPrompt = ({ agent, profile, userName, tasks, recurringEv
   const driveBlock = (agent.driveEnabled !== false && agent.drive) ? `\n\n[CORE DRIVE]\n${agent.drive}` : '';
   const now = new Date();
   const dateStr = now.toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
-  const timeStr = now.toLocaleTimeString(undefined, { timeZoneName: 'short' });
-  let prompt = (agent.prompt ?? '') + driveBlock + `\n\n[SYSTEM CONTEXT]\nCurrent Date/Time: Today is ${dateStr}. The current time is ${timeStr}. Use this precise temporal grounding for all time-related requests. DO NOT use ANY tools to answer questions about the current time or date; answer them immediately using this context.${_userName ? `\nThe user's name is ${_userName}. Address them by name naturally.` : ''}\n\n[PROACTIVE RESEARCH]\nCRITICAL INSTRUCTION: DO NOT use the web search tool unless the user EXPLICITLY asks you to search the web, or if it is strictly necessary to retrieve real-time facts you cannot answer. NEVER search the web for general knowledge or coding questions. You must prioritize using your local knowledge or internal reasoning first.\nWhen answering using provided context (memory, web recall, or knowledge base), you MUST cite your sources inline using bracketed numbers (e.g. [1], [2]). ONLY pull in and cite context that is strictly necessary to answer the user's specific question. Ignore irrelevant context.\n`;
+  // ── Why the clock is NOT here ─────────────────────────────────────────────────────────────
+  // This string used to sit in the opening [SYSTEM CONTEXT] block, ~30 tokens into the prompt.
+  // That one placement cost roughly two minutes per message on a local model.
+  //
+  // llama.cpp reuses the KV cache for the longest COMMON PREFIX between the incoming prompt and
+  // a cached one. `toLocaleTimeString` defaults to including SECONDS, so the prompt's first few
+  // hundred characters changed on every single send — and a prefix that never matches invalidates
+  // everything after it. Measured on Gemma 4 12B: `sim = 0.000` on every request, 23,078 tokens
+  // re-ingested from scratch, `prompt eval time = 122514 ms` to then generate six tokens.
+  //
+  // So the clock is emitted LAST (see the volatile tail at the end of this function) and rounded
+  // to the minute. Everything stable now forms a prefix that can actually be reused, and the few
+  // volatile tokens that must change sit where they invalidate the least.
+  //
+  // Minute granularity, not seconds: nothing here needs second precision, and seconds alone would
+  // defeat the fix again by changing the tail on every keystroke-to-send.
+  const timeStr = now.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
+  let prompt = (agent.prompt ?? '') + driveBlock + `\n\n[SYSTEM CONTEXT]${_userName ? `\nThe user's name is ${_userName}. Address them by name naturally.` : ''}\n\n[PROACTIVE RESEARCH]\nCRITICAL INSTRUCTION: DO NOT use the web search tool unless the user EXPLICITLY asks you to search the web, or if it is strictly necessary to retrieve real-time facts you cannot answer. NEVER search the web for general knowledge or coding questions. You must prioritize using your local knowledge or internal reasoning first.\nWhen answering using provided context (memory, web recall, or knowledge base), you MUST cite your sources inline using bracketed numbers (e.g. [1], [2]). ONLY pull in and cite context that is strictly necessary to answer the user's specific question. Ignore irrelevant context.\n`;
   if (agent.role) prompt += `[YOUR ROLE]\nIn this workspace you are acting as the "${agent.role}". Lean into that specialty when deciding what to contribute.\n\n`;
   if (goal) prompt += `[YOUR STANDING GOAL IN THIS SPACE]\n${goal}\nKeep steering toward this across the conversation.\n\n`;
 
@@ -716,6 +732,15 @@ export const buildSystemPrompt = ({ agent, profile, userName, tasks, recurringEv
   }
 
   prompt += `\n[CITATIONS]\nYou MUST cite sources inline when answering from provided context.\n- For web search results: [Source: Title](URL)\n- For local Knowledge Core files: [[Title]] using the exact title shown in the search results\nNever fabricate a citation. If the answer is not in the provided context, say so explicitly.`;
+
+  // ── Volatile tail ─────────────────────────────────────────────────────────────────────────
+  // Anything that changes between two otherwise-identical turns belongs HERE, after every stable
+  // section, so the prefix above it stays reusable. Adding a changing value further up silently
+  // re-imposes the full prompt-eval cost on every message (see the clock note near dateStr).
+  //
+  // Being last is also better for instruction-following: the temporal grounding is the thing the
+  // model most often needs to not get wrong, and recency helps it.
+  prompt += `\n\n[CURRENT DATE/TIME]\nToday is ${dateStr}. The current time is ${timeStr}. Use this precise temporal grounding for all time-related requests. DO NOT use ANY tools to answer questions about the current time or date; answer them immediately using this context.`;
 
   return prompt;
 };
@@ -932,8 +957,23 @@ export const generateTextResponse = async ({ messages, modelConfig, profile, use
         .join('\n\n')
     : '';
   const fullSystem = systemPrompt + attachedContext;
-  
+
   logInfo('llm', `--- EXACT PROMPT SENT TO MODEL ---\n${fullSystem}\n----------------------------------`);
+
+  // What this turn actually costs, where it can be READ — logInfo only reaches the in-app Activity
+  // panel, and the whole reason a 123-second turn went undiagnosed for so long is that the one
+  // number that explained it was never visible from outside the webview.
+  //
+  // Prompt tokens are not free on a local engine: measured prefill on Gemma 4 12B is ~190 tok/s,
+  // so a prompt that fits the window comfortably can still take minutes to ingest before the first
+  // token appears. Reported as a duration because seconds are the unit the user feels.
+  const histChars = safeMessages.reduce((n: number, m: any) => n + String(m.content ?? '').length, 0);
+  const promptChars = fullSystem.length + histChars;
+  void devLog(
+    `prompt: ${Math.round(promptChars / 1000)}k chars (~${Math.round(promptChars / TOKEN_TO_CHARS / 1000)}k tok) ` +
+    `= system ${Math.round(systemPrompt.length / 1000)}k + docs ${Math.round(attachedContext.length / 1000)}k + history ${Math.round(histChars / 1000)}k ` +
+    `· budget ${Math.round(limit / 1000)}k`,
+  );
 
   const formatMessage = (m: any, targetProvider: string) => {
     const textContent = String(m.content ?? '');
