@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash /Users/alayton/Desktop/Projects/agent-forge/.claude/hooks/check-build-errors.sh",
+            "command": "bash /Users/alexlayton/Projects/docent/.claude/hooks/check-build-errors.sh",
             "statusMessage": "Scanning build output for errors..."
           }
         ]
@@ -15,9 +15,9 @@
   },
   "permissions": {
     "allow": [
-      "Edit(/Users/alayton/Desktop/Projects/agent-forge/.claude/worktrees/**)",
-      "Write(/Users/alayton/Desktop/Projects/agent-forge/.claude/worktrees/**)",
-      "Read(/Users/alayton/Desktop/Projects/agent-forge/.claude/worktrees/**)",
+      "Edit(/Users/alexlayton/Projects/docent/.claude/worktrees/**)",
+      "Write(/Users/alexlayton/Projects/docent/.claude/worktrees/**)",
+      "Read(/Users/alexlayton/Projects/docent/.claude/worktrees/**)",
       "Bash(bun *)",
       "Bash(npm *)",
       "Bash(git checkout *)",

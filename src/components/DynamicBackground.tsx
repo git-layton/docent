@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import { useWeatherStore, weatherCondition, weatherSeverity, type WeatherCondition } from '../store/useWeatherStore';
 import { useSettingsStore } from '../store/useSettingsStore';
+import { resolveTheme } from '../lib/theme';
 
 type TimeOfDay = 'night' | 'sunrise' | 'day' | 'sunset';
 
@@ -175,9 +176,7 @@ export const DynamicBackground: React.FC = () => {
   // string — keeping the same shape means the `data-sky` contract keeps working untouched.
   const plainBackground = useSettingsStore(s => s.appSettings.plainBackground ?? false);
   const theme = useSettingsStore(s => s.theme);
-  const prefersDark =
-    typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches;
-  const plainIsDark = theme === 'dark' || (theme === 'system' && !!prefersDark);
+  const plainIsDark = resolveTheme(theme) === 'dark';
   const plainSky = plainIsDark
     ? 'linear-gradient(to bottom, #17171a 0%, #17171a 100%)'
     : 'linear-gradient(to bottom, #f4f4f6 0%, #f4f4f6 100%)';

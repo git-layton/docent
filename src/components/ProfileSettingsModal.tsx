@@ -409,7 +409,13 @@ export function ProfileSettingsModal({ embedded = false, fetchImageModels, testI
             </div>
             {/* Per-agent settings — a link-out, not a section */}
             <button
-              onClick={() => { useAgentStore.getState().setShowAssistantSettings(true); onClose(); }}
+              onClick={() => {
+                const st = useAgentStore.getState();
+                const target = st.assistants.find((a: any) => a.id === st.activeFolderId) ?? st.assistants[0] ?? null;
+                if (target) st.setEditingAssistant({ ...target });
+                st.setShowAssistantSettings(true);
+                onClose();
+              }}
               className="mt-auto flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold text-ink-3 hover:text-ink border border-dashed border-edge-2 hover:bg-wash transition-all text-left"
             >
               <ExternalLink className="w-4 h-4 shrink-0" /> <span className="truncate">Per-agent settings</span>
@@ -421,29 +427,33 @@ export function ProfileSettingsModal({ embedded = false, fetchImageModels, testI
           <div className="flex-1 min-w-0 overflow-y-auto custom-scrollbar pr-2">
           {activeSection === 'you' ? (
             <div className="space-y-6">
-              {/* Theme mode */}
+              {/* Theme mode — Dark Mode is currently enforced by resolveTheme() */}
               <div>
                 <label className="text-tiny font-black uppercase tracking-widest text-primary dark:text-secondary-light mb-2 block">Theme</label>
                 <div className="inline-flex rounded-full border border-edge-2 p-1 gap-1">
                   {([
-                    { id: 'light', label: 'Light', icon: Sun },
-                    { id: 'dark', label: 'Dark', icon: Moon },
-                    { id: 'system', label: 'System', icon: Monitor },
-                  ] as const).map(({ id, label, icon: Icon }) => (
+                    { id: 'light', label: 'Light', icon: Sun, disabled: true },
+                    { id: 'dark', label: 'Dark', icon: Moon, disabled: false },
+                    { id: 'system', label: 'System', icon: Monitor, disabled: true },
+                  ] as const).map(({ id, label, icon: Icon, disabled }) => (
                     <button
                       key={id}
-                      onClick={() => setTheme(id)}
+                      disabled={disabled}
+                      onClick={() => !disabled && setTheme(id)}
+                      title={disabled ? 'Dark mode is currently locked for contrast consistency' : undefined}
                       className={`flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-bold transition-all ${
-                        theme === id
+                        (id === 'dark' || theme === id) && !disabled
                           ? 'bg-accent text-on-accent'
-                          : 'text-ink-3 hover:bg-wash'
+                          : disabled
+                            ? 'text-ink-3/40 cursor-not-allowed'
+                            : 'text-ink-3 hover:bg-wash'
                       }`}
                     >
                       <Icon className="w-3.5 h-3.5" /> {label}
                     </button>
                   ))}
                 </div>
-                <p className="text-tiny text-ink-3 mt-1.5 font-medium">System follows your OS light/dark preference.</p>
+                <p className="text-tiny text-ink-3 mt-1.5 font-medium">Dark mode is currently active across Docent for consistent readability.</p>
               </div>
 
               {/* Avatar */}
@@ -706,6 +716,62 @@ export function ProfileSettingsModal({ embedded = false, fetchImageModels, testI
                   ))}
                 </div>
                 <p className="text-tiny text-ink-3 mt-2 font-medium">Buttons, highlights, and your chat bubbles pick up this color everywhere.</p>
+              </div>
+
+              {/* Appearance & Layout — surfaced here instead of buried under Privacy → Developer Mode */}
+              <div>
+                <label className="text-tiny font-black uppercase tracking-widest text-primary dark:text-secondary-light mb-2 block">Appearance &amp; Layout</label>
+                <div className="p-5 rounded-2xl border border-edge bg-panel flex flex-col gap-5">
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="flex flex-col">
+                      <span className="text-sm font-black uppercase tracking-widest">Plain Background</span>
+                      <span className="text-xs text-ink-3 font-medium mt-0.5 max-w-md">A flat, still backdrop instead of the moving sky. Everything else — glass, accent, layout — stays as it is.</span>
+                    </div>
+                    <button onClick={() => setAppSettings((prev: any) => ({ ...prev, plainBackground: !prev.plainBackground }))} className={`w-10 h-5 rounded-full transition-all relative shrink-0 ${appSettings.plainBackground ? 'bg-primary' : 'bg-inset'}`}>
+                      <div className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-all ${appSettings.plainBackground ? 'right-0.5' : 'left-0.5'}`} />
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4 border-t border-edge pt-5">
+                    <div className="flex flex-col">
+                      <span className="text-sm font-black uppercase tracking-widest">Chat First</span>
+                      <span className="text-xs text-ink-3 font-medium mt-0.5 max-w-md">Open straight into the conversation instead of the Start grid. Apps stay reachable from the tab bar — they just stop being the front door.</span>
+                    </div>
+                    <button onClick={() => setAppSettings((prev: any) => ({ ...prev, chatFirst: !prev.chatFirst }))} className={`w-10 h-5 rounded-full transition-all relative shrink-0 ${appSettings.chatFirst ? 'bg-primary' : 'bg-inset'}`}>
+                      <div className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-all ${appSettings.chatFirst ? 'right-0.5' : 'left-0.5'}`} />
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4 border-t border-edge pt-5">
+                    <div className="flex flex-col">
+                      <span className="text-sm font-black uppercase tracking-widest">Frosted Panel</span>
+                      <span className="text-xs text-ink-3 font-medium mt-0.5 max-w-md">The Docent panel (⌘⇧F) becomes see-through to your desktop, on the same frosted material macOS uses for Spotlight. Main window unchanged.</span>
+                    </div>
+                    <button onClick={() => setAppSettings((prev: any) => ({ ...prev, frostedPanel: !prev.frostedPanel }))} className={`w-10 h-5 rounded-full transition-all relative shrink-0 ${appSettings.frostedPanel ? 'bg-primary' : 'bg-inset'}`}>
+                      <div className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-all ${appSettings.frostedPanel ? 'right-0.5' : 'left-0.5'}`} />
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4 border-t border-edge pt-5">
+                    <div className="flex flex-col">
+                      <span className="text-sm font-black uppercase tracking-widest">Translucent Glass</span>
+                      <span className="text-xs text-ink-3 font-medium mt-0.5 max-w-md">Clear translucent panels without heavy blur over your background.</span>
+                    </div>
+                    <button onClick={() => setAppSettings((prev: any) => ({ ...prev, glassEnabled: !prev.glassEnabled }))} className={`w-10 h-5 rounded-full transition-all relative shrink-0 ${appSettings.glassEnabled ? 'bg-primary' : 'bg-inset'}`}>
+                      <div className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-all ${appSettings.glassEnabled ? 'right-0.5' : 'left-0.5'}`} />
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4 border-t border-edge pt-5">
+                    <div className="flex flex-col">
+                      <span className="text-sm font-black uppercase tracking-widest">Ambient Weather</span>
+                      <span className="text-xs text-ink-3 font-medium mt-0.5 max-w-md">Enable dynamic weather effects (clouds, rain, snow) in the background.</span>
+                    </div>
+                    <button onClick={() => setAppSettings((prev: any) => ({ ...prev, ambientWeatherEnabled: prev.ambientWeatherEnabled === false ? true : false }))} className={`w-10 h-5 rounded-full transition-all relative shrink-0 ${appSettings.ambientWeatherEnabled !== false ? 'bg-primary' : 'bg-inset'}`}>
+                      <div className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-all ${appSettings.ambientWeatherEnabled !== false ? 'right-0.5' : 'left-0.5'}`} />
+                    </button>
+                  </div>
+                </div>
               </div>
 
               {/* Voice — guided setup for the "Read aloud" button */}
@@ -1373,9 +1439,8 @@ export function ProfileSettingsModal({ embedded = false, fetchImageModels, testI
                 >{appSettings?.showContextWindowLine ? 'On' : 'Off'}</button>
               </div>
 
-              {/* Daily Dream Cycle — the only control for dreamAutoEnabled; the Integrations
-                  "Dream Cycle" card deep-links here. Off by default: memory is never rewritten
-                  unattended until the user has seen a digest and opted in. */}
+              {/* Daily Dream Cycle — scheduled on by default, gated by one-time dreamConsentAt
+                  dialog before first run so memory is never rewritten without explicit consent. */}
               <div className="p-6 rounded-3xl border border-edge bg-panel shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div className="flex items-center gap-3">
                   <div className="p-3 bg-wash rounded-xl shadow-sm border border-edge-2"><Moon className="w-5 h-5 text-ink-3" /></div>
@@ -1430,56 +1495,6 @@ export function ProfileSettingsModal({ embedded = false, fetchImageModels, testI
                   </div>
                   <button onClick={() => setAppSettings((prev: any) => ({ ...prev, developerMode: !prev.developerMode }))} className={`w-10 h-5 rounded-full transition-all relative shrink-0 ${appSettings.developerMode ? 'bg-primary' : 'bg-inset'}`}>
                     <div className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-all ${appSettings.developerMode ? 'right-0.5' : 'left-0.5'}`} />
-                  </button>
-                </div>
-
-                <div className="flex items-center justify-between gap-4 border-t border-edge pt-5">
-                  <div className="flex flex-col">
-                    <span className="text-sm font-black uppercase tracking-widest">Glass UI Redesign</span>
-                    <span className="text-xs text-ink-3 font-medium mt-0.5 max-w-md">Enable the stunning glassmorphism UI overlay and frosted aesthetics.</span>
-                  </div>
-                  <button onClick={() => setAppSettings((prev: any) => ({ ...prev, glassEnabled: !prev.glassEnabled }))} className={`w-10 h-5 rounded-full transition-all relative shrink-0 ${appSettings.glassEnabled ? 'bg-primary' : 'bg-inset'}`}>
-                    <div className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-all ${appSettings.glassEnabled ? 'right-0.5' : 'left-0.5'}`} />
-                  </button>
-                </div>
-
-                <div className="flex items-center justify-between gap-4 border-t border-edge pt-5">
-                  <div className="flex flex-col">
-                    <span className="text-sm font-black uppercase tracking-widest">Chat First</span>
-                    <span className="text-xs text-ink-3 font-medium mt-0.5 max-w-md">Open straight into the conversation instead of the Start grid. Apps stay reachable from the tab bar — they just stop being the front door.</span>
-                  </div>
-                  <button onClick={() => setAppSettings((prev: any) => ({ ...prev, chatFirst: !prev.chatFirst }))} className={`w-10 h-5 rounded-full transition-all relative shrink-0 ${appSettings.chatFirst ? 'bg-primary' : 'bg-inset'}`}>
-                    <div className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-all ${appSettings.chatFirst ? 'right-0.5' : 'left-0.5'}`} />
-                  </button>
-                </div>
-
-                <div className="flex items-center justify-between gap-4 border-t border-edge pt-5">
-                  <div className="flex flex-col">
-                    <span className="text-sm font-black uppercase tracking-widest">Frosted Panel</span>
-                    <span className="text-xs text-ink-3 font-medium mt-0.5 max-w-md">The Docent panel (⌘⇧F) becomes see-through to your desktop, on the same frosted material macOS uses for Spotlight. Main window unchanged.</span>
-                  </div>
-                  <button onClick={() => setAppSettings((prev: any) => ({ ...prev, frostedPanel: !prev.frostedPanel }))} className={`w-10 h-5 rounded-full transition-all relative shrink-0 ${appSettings.frostedPanel ? 'bg-primary' : 'bg-inset'}`}>
-                    <div className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-all ${appSettings.frostedPanel ? 'right-0.5' : 'left-0.5'}`} />
-                  </button>
-                </div>
-
-                <div className="flex items-center justify-between gap-4 border-t border-edge pt-5">
-                  <div className="flex flex-col">
-                    <span className="text-sm font-black uppercase tracking-widest">Plain Background</span>
-                    <span className="text-xs text-ink-3 font-medium mt-0.5 max-w-md">A flat, still backdrop instead of the moving sky. Everything else — glass, accent, layout — stays as it is.</span>
-                  </div>
-                  <button onClick={() => setAppSettings((prev: any) => ({ ...prev, plainBackground: !prev.plainBackground }))} className={`w-10 h-5 rounded-full transition-all relative shrink-0 ${appSettings.plainBackground ? 'bg-primary' : 'bg-inset'}`}>
-                    <div className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-all ${appSettings.plainBackground ? 'right-0.5' : 'left-0.5'}`} />
-                  </button>
-                </div>
-
-                <div className="flex items-center justify-between gap-4 border-t border-edge pt-5">
-                  <div className="flex flex-col">
-                    <span className="text-sm font-black uppercase tracking-widest">Ambient Weather</span>
-                    <span className="text-xs text-ink-3 font-medium mt-0.5 max-w-md">Enable dynamic weather effects (clouds, rain, snow) in the background.</span>
-                  </div>
-                  <button onClick={() => setAppSettings((prev: any) => ({ ...prev, ambientWeatherEnabled: prev.ambientWeatherEnabled === false ? true : false }))} className={`w-10 h-5 rounded-full transition-all relative shrink-0 ${appSettings.ambientWeatherEnabled !== false ? 'bg-primary' : 'bg-inset'}`}>
-                    <div className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-all ${appSettings.ambientWeatherEnabled !== false ? 'right-0.5' : 'left-0.5'}`} />
                   </button>
                 </div>
 

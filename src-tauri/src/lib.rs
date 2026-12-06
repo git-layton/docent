@@ -24,6 +24,9 @@ mod screenshot;
 
 struct LlamaState {
     pid: Mutex<Option<u32>>,
+    /// Serializes `start_local_model` and `revive_local_model` so a timeout-triggered revive
+    /// cannot race an in-flight model load onto the same port or kill a freshly loaded server.
+    launch_lock: tokio::sync::Mutex<()>,
 }
 
 struct DownloadState {
@@ -3980,14 +3983,13 @@ pub(crate) fn build_llama_server_args(
     args
 }
 
-#[tauri::command]
-async fn start_local_model(
+async fn start_local_model_locked(
     model_path: String,
     port: u16,
     mmproj_path: Option<String>,
     ctx_tokens: Option<u32>,
     kv8bit: Option<bool>,
-    llama_state: tauri::State<'_, LlamaState>,
+    llama_state: &LlamaState,
 ) -> Result<String, String> {
     // The frontend computes the largest context that fits this Mac's memory budget
     // (fitOnMac in modelCatalog.ts) and passes it here, so a model that only fits at a
@@ -4106,6 +4108,27 @@ async fn start_local_model(
     Err("The model didn't finish loading in time. If it's a very large model, this Mac may not have enough memory — try a smaller one.".to_string())
 }
 
+#[tauri::command]
+async fn start_local_model(
+    model_path: String,
+    port: u16,
+    mmproj_path: Option<String>,
+    ctx_tokens: Option<u32>,
+    kv8bit: Option<bool>,
+    llama_state: tauri::State<'_, LlamaState>,
+) -> Result<String, String> {
+    let _guard = llama_state.launch_lock.lock().await;
+    start_local_model_locked(
+        model_path,
+        port,
+        mmproj_path,
+        ctx_tokens,
+        kv8bit,
+        &llama_state,
+    )
+    .await
+}
+
 /// Where the last local-engine launch is recorded (same dotfile convention as the relay env).
 fn llama_last_launch_path() -> std::path::PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
@@ -4118,6 +4141,10 @@ fn llama_last_launch_path() -> std::path::PathBuf {
 /// hits a dead port — a dead engine is OURS to restart, never the user's problem to diagnose.
 #[tauri::command]
 async fn revive_local_model(llama_state: tauri::State<'_, LlamaState>) -> Result<String, String> {
+    // Serialize with start_local_model: if a swap was already loading when a timeout triggered
+    // revive, we wait for that load to finish and re-check /health rather than killing it or
+    // spawning a second competing llama-server on the same port.
+    let _guard = llama_state.launch_lock.lock().await;
     let raw = std::fs::read_to_string(llama_last_launch_path())
         .map_err(|_| "no local engine has been started on this Mac yet".to_string())?;
     let v: serde_json::Value =
@@ -4150,7 +4177,7 @@ async fn revive_local_model(llama_state: tauri::State<'_, LlamaState>) -> Result
             "the last local model file is missing ({model_path}) — re-load a model from the Model Store"
         ));
     }
-    start_local_model(model_path, port, mmproj, ctx_tokens, kv8bit, llama_state).await
+    start_local_model_locked(model_path, port, mmproj, ctx_tokens, kv8bit, &llama_state).await
 }
 
 // ─── Browser Co-pilot Commands ───────────────────────────────────────────────
@@ -5353,6 +5380,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(LlamaState {
             pid: Mutex::new(None),
+            launch_lock: tokio::sync::Mutex::new(()),
         })
         .manage(DownloadState::default())
         .manage(pty::PtyState::default())

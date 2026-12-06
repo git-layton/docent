@@ -4150,7 +4150,11 @@ if (isSpotlight) {
                       <Search className="w-3.5 h-3.5" />
                     </button>
                     <button
-                      onClick={() => useAgentStore.getState().setShowAssistantSettings(true)}
+                      onClick={() => {
+                        const target = activeAssistant ?? assistants[0] ?? null;
+                        if (target) useAgentStore.getState().setEditingAssistant({ ...target });
+                        useAgentStore.getState().setShowAssistantSettings(true);
+                      }}
                       className="p-1 rounded text-ink-3 hover:text-ink hover:bg-inset transition-colors"
                       title="Agent Settings"
                     >

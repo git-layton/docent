@@ -367,14 +367,9 @@
   --text-mini--line-height: 1.4;
 }
 
-/* Apply glassmorphism blur to all semantic background surfaces in dark mode */
-[data-theme='dark'] .bg-base,
-[data-theme='dark'] .bg-panel,
-[data-theme='dark'] .bg-panel-2,
-[data-theme='dark'] .bg-inset {
-  backdrop-filter: blur(32px) saturate(150%);
-  -webkit-backdrop-filter: blur(32px) saturate(150%);
-}
+/* Main semantic surfaces stay unblurred in dark mode too — see the no-blur rule above
+   (lines 89-104). Adding backdrop-filter here previously overrode `[data-glass="true"]` by
+   source order and re-introduced frosted blur across dark panels. */
 
 [data-accent='emerald'] {
   --af-accent: #10b981; --af-accent-strong: #059669;

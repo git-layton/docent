@@ -145,7 +145,15 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   setActiveFolderId: (id) => set({ activeFolderId: id }),
   setEditingAssistant: (a) =>
     set(s => ({ editingAssistant: typeof a === 'function' ? a(s.editingAssistant) : a })),
-  setShowAssistantSettings: (v) => set({ showAssistantSettings: v }),
+  setShowAssistantSettings: (v) =>
+    set(s => {
+      if (v && !s.editingAssistant) {
+        const target =
+          s.assistants.find((a: any) => a.id === s.activeFolderId) ?? s.assistants[0] ?? null;
+        return { showAssistantSettings: true, editingAssistant: target ? { ...target } : null };
+      }
+      return { showAssistantSettings: v };
+    }),
   setAssistantSettingsTab: (tab) => set({ assistantSettingsTab: tab }),
 
   deleteAgent: async (id) => {
