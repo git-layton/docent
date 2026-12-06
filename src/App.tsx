@@ -3176,6 +3176,20 @@ const handleSendMessage = async () => {
        thinkingContent = thinkMatch[1].trim();
        displayContent = rawText.replace(/<think>[\s\S]*?(?:<\/think>|$)/i, '').trim();
        isThinkingActive = isStreaming && !rawText.includes('</think>');
+
+       // An UNCLOSED <think> makes the pattern above run to the end of the string, so everything
+       // is stripped and displayContent is ''. While the answer is still streaming that is right —
+       // the thinking box is the whole message so far. Once streaming has STOPPED it is a silent
+       // dead end: a box that has finished animating, nothing beneath it, and no error to explain
+       // the emptiness.
+       //
+       // The producer side now closes the tag on every exit path, which should prevent this
+       // reaching us at all. This stays because a turn that renders as literally nothing is the
+       // one outcome the user can neither read nor act on nor report, and it should not depend on
+       // a single upstream guarantee holding forever.
+       if (!displayContent && !isStreaming && thinkingContent) {
+          displayContent = '_(The reply was cut off while the model was still thinking — its reasoning is above. Try again, or start a new chat to free up context.)_';
+       }
     }
 
     if (thinkingContent) {

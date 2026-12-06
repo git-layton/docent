@@ -1085,6 +1085,11 @@ export const generateTextResponse = async ({ messages, modelConfig, profile, use
   let fullText = '';
   let buffer = '';
   let isReasoning = false;
+  // Did the model ever produce ANSWER text, as opposed to reasoning? A reasoning model that runs
+  // out of room mid-thought emits plenty of tokens and no answer, and the turn then renders as an
+  // empty bubble — see the close-out below.
+  let sawContent = false;
+  let finishReason: string | null = null;
 
   // ── Stall watchdog ────────────────────────────────────────────────────────────────────────
   // Until now NOTHING here had a deadline. If a provider accepted the connection and then went
@@ -1137,20 +1142,28 @@ export const generateTextResponse = async ({ messages, modelConfig, profile, use
                       } else if (provider !== 'anthropic') {
                           const rContent = data.choices?.[0]?.delta?.reasoning_content;
                           const content = data.choices?.[0]?.delta?.content;
-                          
+                          if (data.choices?.[0]?.finish_reason) finishReason = data.choices[0].finish_reason;
+
+                          // `if`/`if`, not `if`/`else if`. Both fields can arrive in the SAME delta —
+                          // that is the natural shape of the transition chunk, where the model stops
+                          // reasoning and starts answering. The old `else if` discarded the answer
+                          // half of that chunk silently, once per turn, every turn, on every
+                          // reasoning model.
                           if (rContent) {
                               if (!isReasoning) {
                                   isReasoning = true;
                                   chunk = '<think>\n' + rContent;
                               } else {
-                                  chunk = rContent;
+                                  chunk += rContent;
                               }
-                          } else if (content) {
+                          }
+                          if (content) {
+                              sawContent = true;
                               if (isReasoning) {
                                   isReasoning = false;
-                                  chunk = '\n</think>\n\n' + content;
+                                  chunk += '\n</think>\n\n' + content;
                               } else {
-                                  chunk = content;
+                                  chunk += content;
                               }
                           }
                       }
@@ -1164,12 +1177,39 @@ export const generateTextResponse = async ({ messages, modelConfig, profile, use
           }
       }
       
+  } finally {
+      // ── Always close the thinking block ───────────────────────────────────────────────────
+      // This used to sit at the end of the `try`, so it ran only when the stream finished
+      // cleanly. On a stall, an abort or a parse throw it was skipped — and the text already
+      // streamed to the UI was left with an OPEN <think> and no closing tag.
+      //
+      // That is not a cosmetic difference. The renderer's pattern is
+      // /<think>[\s\S]*?(?:<\/think>|$)/ , so a missing close makes the match run to the end of
+      // the string and the whole message is stripped away: the user is left looking at a
+      // thinking box that has stopped animating, with no answer under it and no error. "It's
+      // thinking and never showing the response."
+      //
+      // Closing here means every exit path leaves parseable text behind.
       if (isReasoning) {
           const closing = '\n</think>\n';
           fullText += closing;
           if (onChunk) onChunk(closing);
+          isReasoning = false;
       }
-  } finally {
+
+      // Reasoning, but never an answer. The model spent its remaining context thinking and the
+      // stream ended before it said anything — nothing above is an error, so without this the
+      // turn completes "successfully" and renders as an empty bubble. Say what happened instead,
+      // here rather than in one UI, so chat, spotlight and routines all get it.
+      if (!sawContent && fullText.trim()) {
+          const why = finishReason === 'length'
+              ? 'it ran out of room in its context window'
+              : 'the reply ended before it got there';
+          const note = `\n\n_(${modelId || 'The model'} was still working through this when ${why} — the reasoning above is all it produced. Try asking again, or start a new chat to free up context.)_`;
+          fullText += note;
+          if (onChunk) onChunk(note);
+      }
+
       // Clear the watchdog on EVERY exit — success, stall, abort or throw. A surviving interval
       // would keep firing against a released reader for the life of the app.
       clearInterval(watchdog);
