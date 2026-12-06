@@ -701,7 +701,15 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
           routineTickingRef.current = true;
           try {
             const routines: Routine[] = await db.get('routines', []);
-            const due = routines.filter(r => isDue(r, Date.now()));
+            // Mail & Messages watchers/digests are paused while those Apple-app clones are parked.
+            const isParkedMailOrMessagesRoutine = (r: Routine) =>
+              r.trigger.kind === 'mailWatch' ||
+              r.trigger.kind === 'messagesWatch' ||
+              r.action === 'mailReport' ||
+              r.action === 'mailFlag' ||
+              r.action === 'messagesBacklog' ||
+              (r.action === 'digest' && Boolean(r.sources?.mail || r.sources?.messages));
+            const due = routines.filter(r => !isParkedMailOrMessagesRoutine(r) && isDue(r, Date.now()));
             if (!due.length) return;
             const s = useSettingsStore.getState();
             const deps = {
@@ -3041,7 +3049,16 @@ const handleSendMessage = async () => {
     const userMsg = { id: generateId('msg'), role: 'user', content: _input, attachedFiles: [..._attachedDocs], isPinned: false, timestamp: Date.now() };
     // "Ask Docent to set up a routine" — if the message reads as a recurring/watch request, surface
     // a proposal card above the composer. Pure detection, no LLM call; the user confirms before it saves.
-    useUIStore.getState().setProposedRoutine(detectRoutineIntent(_input));
+    // Skip Mail & Messages proposals while those integrations are parked.
+    const proposedRoutine = detectRoutineIntent(_input);
+    const isParkedProposal = proposedRoutine && (
+      proposedRoutine.trigger.kind === 'mailWatch' ||
+      proposedRoutine.trigger.kind === 'messagesWatch' ||
+      proposedRoutine.action === 'mailFlag' ||
+      proposedRoutine.action === 'messagesBacklog' ||
+      Boolean(proposedRoutine.sources?.mail || proposedRoutine.sources?.messages)
+    );
+    useUIStore.getState().setProposedRoutine(isParkedProposal ? null : proposedRoutine);
     // Auto-save any attached images to the Image Library (de-duped, described in the background).
     for (const f of _attachedDocs) {
       if (f?.isImage && typeof f.content === 'string') saveImageToLibrary(f.content, { source: 'attached', name: f.name, mimeType: f.type });
@@ -3542,7 +3559,7 @@ const handleSendMessage = async () => {
       //
       // Same ChatPanel and the same props the docked rail already uses, so there is one chat in
       // the app rather than a second implementation that drifts.
-      if (appSettings.chatFirst) {
+      if (appSettings.chatFirst !== false) {
         // The conversation, with the apps beside it — not a grid of tiles in front of it, and not
         // a chat stretched across the whole window either. Both of those were tried; the first is
         // overwhelming before you have asked for anything, the second is mostly dead margin.
@@ -4128,7 +4145,7 @@ if (isSpotlight) {
               could become one. */}
           {activeOmniTab
             && activeOmniTab.type !== 'space-log'
-            && !(appSettings.chatFirst && activeOmniTab.type === 'home') && (
+            && !(appSettings.chatFirst !== false && activeOmniTab.type === 'home') && (
             <DockedAgentRail
               open={copilotOpen}
               onToggle={toggleCopilot}

@@ -18,7 +18,9 @@ registerCapability(calendarCapability);
 registerCapability(filesCapability);
 registerCapability(previewObserveCapability);
 registerCapability(screenRecallCapability);
-registerCapability(mailCapability);
+// Mail capability parked while Docent focuses on Knowledge Base building & screen-aware Sidecar.
+// Re-enable by calling `registerCapability(mailCapability)` here.
+void mailCapability;
 
 export * from './types';
 export * from './registry';

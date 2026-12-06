@@ -737,8 +737,8 @@ export function ProfileSettingsModal({ embedded = false, fetchImageModels, testI
                       <span className="text-sm font-black uppercase tracking-widest">Chat First</span>
                       <span className="text-xs text-ink-3 font-medium mt-0.5 max-w-md">Open straight into the conversation instead of the Start grid. Apps stay reachable from the tab bar — they just stop being the front door.</span>
                     </div>
-                    <button onClick={() => setAppSettings((prev: any) => ({ ...prev, chatFirst: !prev.chatFirst }))} className={`w-10 h-5 rounded-full transition-all relative shrink-0 ${appSettings.chatFirst ? 'bg-primary' : 'bg-inset'}`}>
-                      <div className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-all ${appSettings.chatFirst ? 'right-0.5' : 'left-0.5'}`} />
+                    <button onClick={() => setAppSettings((prev: any) => ({ ...prev, chatFirst: prev.chatFirst === false ? true : false }))} className={`w-10 h-5 rounded-full transition-all relative shrink-0 ${appSettings.chatFirst !== false ? 'bg-primary' : 'bg-inset'}`}>
+                      <div className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-all ${appSettings.chatFirst !== false ? 'right-0.5' : 'left-0.5'}`} />
                     </button>
                   </div>
 

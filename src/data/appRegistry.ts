@@ -67,9 +67,34 @@ export interface AppEntry {
   open: (tabId?: string) => void;
 }
 
-// Order mirrors the home-page mockup: lead with the actionable daily-driver apps (Inbox, Calendar,
-// To-Do, Messages), then the creation/utility apps.
-export const APPS: AppEntry[] = [
+// Surfaces parked to keep Docent focused on Knowledge Base building, comprehension, and the
+// screen-aware Sidecar instead of duplicating native Apple apps. Underlying code and user data
+// remain intact so any of these can be unparked with a one-line change.
+export const PARKED_APP_IDS = new Set<string>(['inbox', 'messages', 'calendar', 'notes']);
+
+// Full catalog (including parked Apple-app clones). Ordered with Docent's core knowledge & creation
+// tools first so both the quiet AppsRail and StartPage lead with what matters.
+export const ALL_APPS: AppEntry[] = [
+  {
+    id: 'knowledge-graph',
+    label: 'Knowledge Graph',
+    sub: 'Your connected memory',
+    icon: Share2,
+    tint: 'bg-gradient-to-br from-amber-400 to-amber-600 text-white shadow-sm ring-1 ring-inset ring-white/25',
+    keywords: 'knowledge graph memory connections entities people library notes',
+    useWhen: 'the user wants to explore their knowledge base, library, or connected memory',
+    open: (tabId) => launch(tabId, { type: 'tool', toolId: 'knowledge-graph' as ToolTabId, label: 'Knowledge Graph' }),
+  },
+  {
+    id: 'doc',
+    label: 'Document',
+    sub: 'Write & edit',
+    icon: FileText,
+    tint: 'bg-gradient-to-br from-sky-400 to-sky-600 text-white shadow-sm ring-1 ring-inset ring-white/25',
+    keywords: 'document write writing editor text draft',
+    useWhen: 'the user wants to write or edit a document',
+    open: (tabId) => launch(tabId, { type: 'doc', label: 'Untitled Doc' }),
+  },
   {
     id: 'canvas',
     label: '+ Create app',
@@ -79,26 +104,6 @@ export const APPS: AppEntry[] = [
     keywords: 'code coding build app prototype canvas create developer',
     useWhen: 'the user wants to build or prototype an app or interactive UI',
     open: (tabId) => launch(tabId, { type: 'code-canvas', label: 'Untitled Canvas' }),
-  },
-  {
-    id: 'inbox',
-    label: 'Inbox',
-    sub: 'Gmail & iCloud mail',
-    icon: Mail,
-    tint: 'bg-gradient-to-br from-orange-400 to-orange-600 text-white shadow-sm ring-1 ring-inset ring-white/25',
-    keywords: 'email mail gmail icloud message unread',
-    useWhen: 'the user wants to read, search, or triage email',
-    open: (tabId) => launch(tabId, { type: 'tool', toolId: 'inbox' as ToolTabId, label: 'Inbox' }),
-  },
-  {
-    id: 'calendar',
-    label: 'Calendar',
-    sub: 'Your schedule',
-    icon: CalendarDays,
-    tint: 'bg-gradient-to-br from-violet-400 to-violet-600 text-white shadow-sm ring-1 ring-inset ring-white/25',
-    keywords: 'schedule events agenda meeting appointment date',
-    useWhen: 'the user asks about their schedule, events, or availability',
-    open: (tabId) => launch(tabId, { type: 'tool', toolId: 'calendar' as ToolTabId, label: 'Calendar' }),
   },
   {
     id: 'todo',
@@ -111,16 +116,6 @@ export const APPS: AppEntry[] = [
     open: (tabId) => launch(tabId, { type: 'tool', toolId: 'planner' as ToolTabId, label: 'To-Do' }),
   },
   {
-    id: 'messages',
-    label: 'Messages',
-    sub: 'iMessage & SMS',
-    icon: MessageCircle,
-    tint: 'bg-gradient-to-br from-green-400 to-green-600 text-white shadow-sm ring-1 ring-inset ring-white/25',
-    keywords: 'imessage sms text texting chat contacts',
-    useWhen: 'the user wants to read or send iMessage/SMS',
-    open: (tabId) => launch(tabId, { type: 'tool', toolId: 'messages' as ToolTabId, label: 'Messages' }),
-  },
-  {
     id: 'desktop',
     label: 'Desktop',
     sub: 'Mission Control',
@@ -131,14 +126,16 @@ export const APPS: AppEntry[] = [
     open: (tabId) => launch(tabId, { type: 'tool', toolId: 'desktop' as ToolTabId, label: 'Desktop' }),
   },
   {
-    id: 'notes',
-    label: 'Notes',
-    sub: 'Apple Notes',
-    icon: StickyNote,
-    tint: 'bg-gradient-to-br from-amber-400 to-amber-600 text-white shadow-sm ring-1 ring-inset ring-white/25',
-    keywords: 'apple notes notepad jot memo',
-    useWhen: 'the user wants to read or write Apple Notes',
-    open: (tabId) => launch(tabId, { type: 'tool', toolId: 'notes' as ToolTabId, label: 'Notes' }),
+    id: 'browser',
+    label: 'Web Browser',
+    sub: 'Browse the web',
+    icon: Globe,
+    tint: 'bg-gradient-to-br from-blue-400 to-blue-600 text-white shadow-sm ring-1 ring-inset ring-white/25',
+    keywords: 'browser web internet website url surf',
+    useWhen: 'the user wants to open a web page or browse',
+    // No url: an empty web tab lands on Docent's own start page (bookmarks + search) rather than
+    // dropping the user straight onto duckduckgo.com.
+    open: (tabId) => launch(tabId, { type: 'web', label: 'New Tab' }),
   },
   {
     id: 'chat',
@@ -152,28 +149,6 @@ export const APPS: AppEntry[] = [
       // Open the current Space's chat — recreating its Chat tab if it was closed.
       openSpaceLog(tabId, useSpaceStore.getState().activeSpaceId ?? undefined);
     },
-  },
-  {
-    id: 'doc',
-    label: 'Document',
-    sub: 'Write & edit',
-    icon: FileText,
-    tint: 'bg-gradient-to-br from-sky-400 to-sky-600 text-white shadow-sm ring-1 ring-inset ring-white/25',
-    keywords: 'document write writing editor text draft',
-    useWhen: 'the user wants to write or edit a document',
-    open: (tabId) => launch(tabId, { type: 'doc', label: 'Untitled Doc' }),
-  },
-  {
-    id: 'browser',
-    label: 'Web Browser',
-    sub: 'Browse the web',
-    icon: Globe,
-    tint: 'bg-gradient-to-br from-blue-400 to-blue-600 text-white shadow-sm ring-1 ring-inset ring-white/25',
-    keywords: 'browser web internet website url surf',
-    useWhen: 'the user wants to open a web page or browse',
-    // No url: an empty web tab lands on Docent's own start page (bookmarks + search) rather than
-    // dropping the user straight onto duckduckgo.com.
-    open: (tabId) => launch(tabId, { type: 'web', label: 'New Tab' }),
   },
   {
     id: 'gallery',
@@ -205,17 +180,51 @@ export const APPS: AppEntry[] = [
     useWhen: 'the user wants to change settings, models, or connected accounts',
     open: (tabId) => launch(tabId, { type: 'tool', toolId: 'settings' as ToolTabId, label: 'Settings' }),
   },
+  // ── Parked Apple-app clones (filtered out of active APPS via PARKED_APP_IDS) ──
   {
-    id: 'knowledge-graph',
-    label: 'Knowledge Graph',
-    sub: 'Your connected memory',
-    icon: Share2,
+    id: 'inbox',
+    label: 'Inbox',
+    sub: 'Gmail & iCloud mail',
+    icon: Mail,
+    tint: 'bg-gradient-to-br from-orange-400 to-orange-600 text-white shadow-sm ring-1 ring-inset ring-white/25',
+    keywords: 'email mail gmail icloud message unread',
+    useWhen: 'the user wants to read, search, or triage email',
+    open: (tabId) => launch(tabId, { type: 'tool', toolId: 'inbox' as ToolTabId, label: 'Inbox' }),
+  },
+  {
+    id: 'calendar',
+    label: 'Calendar',
+    sub: 'Your schedule',
+    icon: CalendarDays,
+    tint: 'bg-gradient-to-br from-violet-400 to-violet-600 text-white shadow-sm ring-1 ring-inset ring-white/25',
+    keywords: 'schedule events agenda meeting appointment date',
+    useWhen: 'the user asks about their schedule, events, or availability',
+    open: (tabId) => launch(tabId, { type: 'tool', toolId: 'calendar' as ToolTabId, label: 'Calendar' }),
+  },
+  {
+    id: 'messages',
+    label: 'Messages',
+    sub: 'iMessage & SMS',
+    icon: MessageCircle,
+    tint: 'bg-gradient-to-br from-green-400 to-green-600 text-white shadow-sm ring-1 ring-inset ring-white/25',
+    keywords: 'imessage sms text texting chat contacts',
+    useWhen: 'the user wants to read or send iMessage/SMS',
+    open: (tabId) => launch(tabId, { type: 'tool', toolId: 'messages' as ToolTabId, label: 'Messages' }),
+  },
+  {
+    id: 'notes',
+    label: 'Notes',
+    sub: 'Apple Notes',
+    icon: StickyNote,
     tint: 'bg-gradient-to-br from-amber-400 to-amber-600 text-white shadow-sm ring-1 ring-inset ring-white/25',
-    keywords: 'knowledge graph memory connections entities people',
-    useWhen: 'the user wants to explore their knowledge graph or connected memory',
-    open: (tabId) => launch(tabId, { type: 'tool', toolId: 'knowledge-graph' as ToolTabId, label: 'Knowledge Graph' }),
+    keywords: 'apple notes notepad jot memo',
+    useWhen: 'the user wants to read or write Apple Notes',
+    open: (tabId) => launch(tabId, { type: 'tool', toolId: 'notes' as ToolTabId, label: 'Notes' }),
   },
 ];
+
+// Active launcher/search/agent catalog — excludes parked Apple-app clones.
+export const APPS: AppEntry[] = ALL_APPS.filter((a) => !PARKED_APP_IDS.has(a.id));
 
 // The SearchDoc id namespace for apps, so results can be traced back to their AppEntry.
 export function appDocId(id: string): string {

@@ -219,6 +219,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
     voiceProfile: DEFAULT_VOICE_PROFILE,
     newShellEnabled: true,
     glassEnabled: true,
+    chatFirst: true,
     weatherLocation: '',
   },
   profileSettingsTab: 'profile',
@@ -341,6 +342,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
       visionEndpoint: '',
       newShellEnabled: true,
       glassEnabled: true,
+      chatFirst: true,
     });
     
     // One-time migration for existing users to turn on the massive UI redesign
@@ -358,6 +360,15 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
       appSettings.glassEnabled = true;
       await db.set('appSettings', appSettings);
       await db.set('v2_8_0_solid_bg_migrated', true);
+    }
+
+    // One-time migration: Chat First becomes the default front door so Docent opens directly
+    // into the conversation with the focused tools rail beside it (reversible in Settings -> You).
+    const chatFirstMigrated = await db.get('v2_12_25_chat_first_default', false);
+    if (!chatFirstMigrated) {
+      appSettings.chatFirst = true;
+      await db.set('appSettings', appSettings);
+      await db.set('v2_12_25_chat_first_default', true);
     }
 
     // Migrate legacy single googleWorkspace → googleWorkspaces array

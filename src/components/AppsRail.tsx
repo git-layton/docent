@@ -10,16 +10,21 @@
 import React from 'react';
 import { APPS } from '../data/appRegistry';
 import { useSpaceStore } from '../store/useSpaceStore';
+import { useSettingsStore } from '../store/useSettingsStore';
 
 export const AppsRail: React.FC = () => {
   const activeTab = useSpaceStore(s => s.omniTabs.find(t => t.id === s.activeOmniTabId));
+  const chatFirst = useSettingsStore(s => s.appSettings.chatFirst !== false);
+  // In Chat First mode the conversation is already the main surface, so omit the redundant Chat
+  // icon from the side rail.
+  const railApps = chatFirst ? APPS.filter(a => a.id !== 'chat') : APPS;
 
   return (
     <nav
       aria-label="Apps"
       className="flex flex-col items-center gap-1 py-2 px-1.5 shrink-0 overflow-y-auto"
     >
-      {APPS.map((app) => {
+      {railApps.map((app) => {
         const Icon = app.icon;
         // A tool tab already open for this app reads as selected, so the rail reflects where you
         // are rather than only where you can go.
