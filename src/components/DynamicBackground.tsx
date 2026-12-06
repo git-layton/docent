@@ -174,11 +174,11 @@ export const DynamicBackground: React.FC = () => {
   //
   // Flat COLOURS, not a gradient, because the luminance probe below reads hex stops out of this
   // string — keeping the same shape means the `data-sky` contract keeps working untouched.
-  const plainBackground = useSettingsStore(s => s.appSettings.plainBackground ?? false);
+  const plainBackground = useSettingsStore(s => s.appSettings.plainBackground ?? true);
   const theme = useSettingsStore(s => s.theme);
   const plainIsDark = resolveTheme(theme) === 'dark';
   const plainSky = plainIsDark
-    ? 'linear-gradient(to bottom, #17171a 0%, #17171a 100%)'
+    ? 'linear-gradient(to bottom, #0d0e11 0%, #0d0e11 100%)'
     : 'linear-gradient(to bottom, #f4f4f6 0%, #f4f4f6 100%)';
 
   const activeSky = plainBackground

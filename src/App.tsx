@@ -76,7 +76,8 @@ import { ModelWizardModal } from './components/ModelWizardModal';
 import { OnboardingWizard } from './components/OnboardingWizard';
 import { LockedSetupScreen } from './components/LockedSetupScreen';
 import { AppSidebar } from './components/AppSidebar';
-import { AppsRail } from './components/AppsRail';
+import { WorkspaceSidebar } from './components/WorkspaceSidebar';
+import { DocentMark } from './components/ui/DocentMark';
 import { CanvasPanel } from './components/CanvasPanel';
 import { PlannerPanel } from './components/PlannerPanel';
 import { KnowledgeGraphPanel } from './components/KnowledgeGraphPanel';
@@ -3560,26 +3561,16 @@ const handleSendMessage = async () => {
       // Same ChatPanel and the same props the docked rail already uses, so there is one chat in
       // the app rather than a second implementation that drifts.
       if (appSettings.chatFirst !== false) {
-        // The conversation, with the apps beside it — not a grid of tiles in front of it, and not
-        // a chat stretched across the whole window either. Both of those were tried; the first is
-        // overwhelming before you have asked for anything, the second is mostly dead margin.
-        //
-        // The rail is icon-width and quiet, so apps are one click away without competing with the
-        // thread for attention. Column capped at a readable measure so the window can be any width
-        // and the text stays where your eyes already are.
         return (
-          <div className="h-full w-full flex overflow-hidden">
-            <AppsRail />
-            <div className="flex-1 h-full flex justify-center overflow-hidden min-w-0">
-              <div className="h-full w-full max-w-[720px]">
-                <ChatPanel
-                  mode="inline"
-                  spaceLogProps={spaceLogProps}
-                  chatInputBarProps={chatInputBarProps}
-                  onSendPrompt={handleSendPrompt}
-                  hideHeader={true}
-                />
-              </div>
+          <div className="h-full w-full flex justify-center overflow-hidden bg-panel">
+            <div className="h-full w-full max-w-[780px] min-w-0">
+              <ChatPanel
+                mode="inline"
+                spaceLogProps={spaceLogProps}
+                chatInputBarProps={chatInputBarProps}
+                onSendPrompt={handleSendPrompt}
+                hideHeader={true}
+              />
             </div>
           </div>
         );
@@ -4099,36 +4090,54 @@ if (isSpotlight) {
       )}
 
       {/* ── Sidebar ── */}
-      {!appSettings.newShellEnabled && <AppSidebar />}
+      {appSettings.newShellEnabled ? <WorkspaceSidebar /> : <AppSidebar />}
 
-      {/* ── Center column: tab bar + viewport ── */}
-      <div className={`flex-1 flex flex-col overflow-hidden relative min-w-0 ${primaryIsAmbient ? '' : 'bg-white/10'}`}>
-        <OmniTabBar copilotOpen={copilotOpen} onToggleCopilot={toggleCopilot} />
+      {/* ── Main workspace column ── */}
+      <div className="flex-1 flex flex-col overflow-hidden relative min-w-0 bg-panel">
+        {!appSettings.newShellEnabled ? (
+          <OmniTabBar copilotOpen={copilotOpen} onToggleCopilot={toggleCopilot} />
+        ) : activeOmniTab && activeOmniTab.type !== 'home' && activeOmniTab.type !== 'space-log' ? (
+          <header className="h-11 px-5 border-b border-edge bg-panel flex items-center justify-between shrink-0 select-none">
+            <span className="text-[13px] font-semibold tracking-tight text-ink truncate">
+              {activeOmniTab.label}
+            </span>
+            <button
+              onClick={() => toggleCopilot(!copilotOpen)}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[12px] font-medium border transition-colors ${
+                copilotOpen
+                  ? 'bg-accent/15 border-accent/40 text-accent'
+                  : 'bg-panel-2 border-edge text-ink-2 hover:text-ink hover:bg-wash'
+              }`}
+              title="Toggle Ask Docent side panel"
+            >
+              <DocentMark className="w-3.5 h-3.5" />
+              <span>Ask Docent</span>
+            </button>
+          </header>
+        ) : null}
 
-        <div ref={splitContainerRef} className="flex-1 flex overflow-hidden min-h-0 gap-2 p-2">
-          {/* PRIMARY pane — the active tab, full width unless split */}
+        <div ref={splitContainerRef} className="flex-1 flex overflow-hidden min-h-0">
+          {/* PRIMARY pane — full-bleed matte workspace */}
           <div
             data-ambient={primaryIsAmbient ? 'true' : undefined}
-            className={`relative overflow-hidden min-w-0 flex flex-col rounded-xl border border-edge/50 ${primaryIsAmbient ? '' : 'bg-white/10 dark:bg-black/10 shadow-lg backdrop-blur-xl'}`}
+            className="relative overflow-hidden min-w-0 flex flex-col bg-panel"
             style={{ flex: splitTab ? `0 0 ${splitRatio * 100}%` : '1 1 100%' }}
           >
-            {activeOmniTab && activeOmniTab.type !== 'home' && activeOmniTab.type !== 'space-log' && null}
             {renderTabContent(activeOmniTab)}
           </div>
 
-          {/* SPLIT pane — a second tab beside the active one, with a draggable divider */}
+          {/* SPLIT pane — a second view beside the active one, with a hairline divider */}
           {splitTab && (
             <>
               <div
                 onMouseDown={handleSplitDrag}
-                className="w-1 shrink-0 cursor-col-resize bg-edge-2 hover:bg-accent transition-colors rounded-full"
+                className="w-px hover:w-1 shrink-0 cursor-col-resize bg-edge hover:bg-accent transition-all"
                 title="Drag to resize"
               />
               <div
                 data-ambient={splitIsAmbient ? 'true' : undefined}
-                className={`relative overflow-hidden min-w-0 flex flex-col flex-1 rounded-xl border border-edge/50 ${splitIsAmbient ? '' : 'bg-white/10 dark:bg-black/10 shadow-lg backdrop-blur-xl'}`}
+                className="relative overflow-hidden min-w-0 flex flex-col flex-1 bg-panel"
               >
-                {splitTab.type !== 'home' && splitTab.type !== 'space-log' && null}
                 {renderTabContent(splitTab)}
               </div>
             </>

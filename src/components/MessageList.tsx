@@ -148,25 +148,25 @@ export function MessageList({
         </button>
       )}
 
-      <div ref={scrollContainerRef} onScroll={checkScroll} className={`flex-1 overflow-y-auto p-3 lg:p-4 no-scrollbar scroll-smooth [mask-image:linear-gradient(to_bottom,black_0%,black_calc(100%-144px),transparent_calc(100%-16px))] ${composerOverlay ? 'pb-44' : ''}`}>
+      <div ref={scrollContainerRef} onScroll={checkScroll} className={`flex-1 overflow-y-auto px-4 py-6 no-scrollbar scroll-smooth ${composerOverlay ? 'pb-44' : ''}`}>
         {activeChatId && activeMessages.length > 0 ? (
-          <div className="max-w-3xl mx-auto space-y-3 pb-36">
+          <div className="max-w-[740px] mx-auto space-y-6 pb-4">
             {activeMessages.flatMap((msg, idx) => {
               const divider = idx === forgettingIndex ? (
                 <div key="forgetting-line" className="flex items-center gap-2 py-0.5 px-1 select-none" title={`${activeAssistant?.name ?? 'Agent'} only sees messages from here forward`}>
                   <div className="flex-1 h-px bg-edge" />
-                  <span className="text-[8px] font-black uppercase tracking-[0.15em] text-ink-3 whitespace-nowrap">context</span>
+                  <span className="text-[10px] font-medium uppercase tracking-wider text-ink-3 whitespace-nowrap">context boundary</span>
                   <div className="flex-1 h-px bg-edge" />
                 </div>
               ) : null;
               if (msg.isToolCall) return divider ? [divider] : [];
               const bubble = (
                 <div key={msg.id} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-                  {msg.role === 'bot' && <div className="shrink-0 mr-2 mt-0.5 hidden sm:block"><AgentIcon agent={activeAssistant} sizeClass="w-4 h-4" containerClass="p-1.5 rounded-lg shadow-sm" /></div>}
+                  {msg.role === 'bot' && <div className="shrink-0 mr-3 mt-1 hidden sm:block"><AgentIcon agent={activeAssistant} sizeClass="w-3.5 h-3.5" containerClass="w-7 h-7 rounded-lg bg-panel-2 border border-edge flex items-center justify-center" /></div>}
 
-                  <div className={`group relative flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'} ${editingMessageId === msg.id ? 'w-full' : ''}`}>
-                     {msg.role === 'bot' && msg.agentName && <div className="text-[11px] font-bold text-ink-3 mb-0.5 ml-1">{msg.agentName}</div>}
-                     <div className={`p-3 max-w-[92%] shadow-sm backdrop-blur-xl ${msg.role === 'user' ? 'bg-accent-soft text-accent-soft-ink rounded-2xl rounded-br-sm' : 'glass-sky border border-edge/50 text-ink rounded-2xl rounded-bl-sm'} ${editingMessageId === msg.id ? 'w-full' : ''}`}>
+                  <div className={`group relative flex flex-col min-w-0 ${msg.role === 'user' ? 'items-end max-w-[82%]' : 'items-start flex-1'} ${editingMessageId === msg.id ? 'w-full max-w-full' : ''}`}>
+                     {msg.role === 'bot' && msg.agentName && <div className="text-[12px] font-medium text-ink-3 mb-1">{msg.agentName}</div>}
+                     <div className={`${msg.role === 'user' ? 'px-4 py-2.5 bg-panel-2 border border-edge text-ink rounded-2xl rounded-br-sm text-[14px]' : 'w-full text-ink text-[14.5px]'} ${editingMessageId === msg.id ? 'w-full' : ''}`}>
 
                        {editingMessageId === msg.id ? (
                           <div className="flex flex-col gap-3 w-full animate-in fade-in">
@@ -250,14 +250,12 @@ export function MessageList({
         ) : hideEmptyState ? (
           <div ref={messagesEndRef} className="h-4" />
         ) : (
-          <div className="h-full flex flex-col items-center justify-center text-center opacity-80 pointer-events-none pb-20">
-            {/* Was opacity-20 + grayscale, which ghosted this to the point of being unreadable — the
-                heading measured 20% effective opacity and the mark disappeared entirely. It's the
-                first thing you see in an empty chat, so it should be legible, not a watermark. Held
-                slightly back (not full strength) so it still reads as an empty state. */}
-            <AgentIcon agent={activeAssistant} sizeClass="w-16 h-16" containerClass="p-4 rounded-3xl mb-4" />
-            <h2 className="text-2xl font-black italic tracking-tighter uppercase text-ink">Start Session</h2>
-            {activeAssistant?.description && <p className="text-sm font-medium mt-2 max-w-xs text-ink-2">{activeAssistant.description}</p>}
+          <div className="h-full flex flex-col items-center justify-center text-center pointer-events-none pb-16 px-6">
+            <AgentIcon agent={activeAssistant} sizeClass="w-6 h-6" containerClass="w-11 h-11 rounded-xl bg-panel-2 border border-edge flex items-center justify-center mb-4" />
+            <h2 className="text-[20px] font-semibold tracking-tight text-ink">What are we exploring?</h2>
+            <p className="text-[13px] mt-1.5 max-w-sm text-ink-3 leading-relaxed">
+              {activeAssistant?.description || 'Grounded in your local Knowledge Base. Press ⌘⇧F anywhere to ask about your screen.'}
+            </p>
           </div>
         )}
       </div>

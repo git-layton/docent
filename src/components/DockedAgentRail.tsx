@@ -96,8 +96,8 @@ export function DockedAgentRail({
       // tint and blur(24px) applied twice (~34px), which is the milky "white sheet" look rather
       // than clear glass. Same deferral App.tsx already does via `primaryIsAmbient`. Only the
       // header strip below — which sits OUTSIDE the ChatPanel — carries its own glass.
-      className={`relative flex flex-col rounded-xl border border-edge/50 shadow-lg overflow-hidden transition-all ${
-        isExpanded ? 'absolute inset-0 z-[100] m-2' : 'shrink-0'
+      className={`relative flex flex-col bg-base border-l border-edge overflow-hidden transition-all ${
+        isExpanded ? 'absolute inset-0 z-[100]' : 'shrink-0'
       }`}
     >
       <div
@@ -105,9 +105,7 @@ export function DockedAgentRail({
         className="absolute left-0 top-0 bottom-0 w-1 z-10 cursor-col-resize hover:bg-accent transition-colors"
         title="Drag to resize"
       />
-      {/* Carries the glass for the header strip only: it lives above the ChatPanel, so without a
-          fill of its own it would float on the bare wallpaper once the rail stopped painting one. */}
-      <div className="h-9 flex items-center gap-2 px-3 border-b border-edge shrink-0 glass-sky">
+      <div className="h-10 flex items-center gap-2 px-3 border-b border-edge shrink-0 bg-base">
         <div className="flex-1 min-w-0 flex items-center gap-2">{header}</div>
         <button
           onClick={() => setIsExpanded(!isExpanded)}

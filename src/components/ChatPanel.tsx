@@ -137,7 +137,7 @@ export function ChatPanel({
     // the sky ramp too, since it floats on the wallpaper exactly like the tiles do.
     // The rail that wraps this paints no glass of its own — one layer only, or the two
     // tints compound and the whole thing goes milky.
-    <div data-ambient="true" className="flex flex-col h-full glass-sky min-h-0">
+    <div data-ambient="true" className="flex flex-col h-full bg-transparent min-h-0">
       {/* Header (suppressed for the Team rail — it brings its own slim header) */}
       {!hideHeader && (
         <div className="flex items-center">
@@ -207,7 +207,7 @@ export function ChatPanel({
           {/* The conversation. An empty thread just shows the composer — the
               Home tab is the app's landing surface, so chat has no separate hero. */}
           <MessageList
-            composerOverlay={!docked}
+            composerOverlay={false}
             activeMessages={p.activeMessages}
             isGenerating={p.isGenerating}
             activeAssistant={p.activeAssistant}
@@ -225,25 +225,22 @@ export function ChatPanel({
         </div>
       )}
 
-      {/* Chat input footer */}
+      {/* Chat input footer — clean pinned bar, single composer surface */}
       {docked ? (
-        <div className="shrink-0 p-2 border-t border-edge flex flex-col items-center">
+        <div className="shrink-0 px-3 pb-3 pt-2 border-t border-edge flex flex-col items-center">
           <ContextPill />
           <ChatInputBar {...chatInputBarProps} />
-          <div className="mt-1 pb-1 text-center text-[10px] text-ink-3 opacity-80">
-            Docent is an experimental AI and may not always have accurate details. Please double check.
+          <div className="mt-1.5 text-center text-[10.5px] text-ink-3/70">
+            Docent can make mistakes — verify important details.
           </div>
         </div>
       ) : (
-        <div className="absolute bottom-0 left-0 right-0 px-4 pb-4 flex flex-col items-center z-20 pointer-events-none">
-          {/* Frosted, like the input bar it wraps — a control surface, not part of the clear
-              conversation glass. Dialled back from blur-3xl (64px), which was the most frosted
-              thing in the app. */}
-          <div className="w-[min(720px,calc(100%-1rem))] bg-white/10 dark:bg-black/10 backdrop-blur-xl rounded-3xl border border-edge-2 shadow-xl p-1 pointer-events-auto">
+        <div className="shrink-0 w-full px-4 pb-3 pt-1 flex flex-col items-center">
+          <div className="w-full max-w-[740px]">
             <ChatInputBar {...chatInputBarProps} />
           </div>
-          <div className="mt-2 text-center text-[10px] text-ink-3 opacity-80 drop-shadow-sm">
-            Docent is an experimental AI and may not always have accurate details. Please double check.
+          <div className="mt-2 text-center text-[11px] text-ink-3/65">
+            Docent can make mistakes — verify important details.
           </div>
         </div>
       )}

@@ -218,7 +218,9 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
     fileActivity: [],
     voiceProfile: DEFAULT_VOICE_PROFILE,
     newShellEnabled: true,
-    glassEnabled: true,
+    glassEnabled: false,
+    plainBackground: true,
+    ambientWeatherEnabled: false,
     chatFirst: true,
     weatherLocation: '',
   },
@@ -341,7 +343,9 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
       visionModelId: '',
       visionEndpoint: '',
       newShellEnabled: true,
-      glassEnabled: true,
+      glassEnabled: false,
+      plainBackground: true,
+      ambientWeatherEnabled: false,
       chatFirst: true,
     });
     
@@ -353,22 +357,16 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
       await db.set('v2_4_6_ui_migrated', true);
     }
 
-    // One-time migration: glass is enabled by default in v2.8, but blur is removed
-    // to improve performance. This ensures existing users get the updated translucent look.
-    const solidMigrated = await db.get('v2_8_0_solid_bg_migrated', false);
-    if (!solidMigrated) {
-      appSettings.glassEnabled = true;
-      await db.set('appSettings', appSettings);
-      await db.set('v2_8_0_solid_bg_migrated', true);
-    }
-
-    // One-time migration: Chat First becomes the default front door so Docent opens directly
-    // into the conversation with the focused tools rail beside it (reversible in Settings -> You).
-    const chatFirstMigrated = await db.get('v2_12_25_chat_first_default', false);
-    if (!chatFirstMigrated) {
+    // One-time migration: Chat First + crisp matte dark shell (no cartoon sky/weather or
+    // semi-transparent glass by default; every toggle remains opt-in under Settings -> You).
+    const crispShellMigrated = await db.get('v2_12_26_crisp_shell_default', false);
+    if (!crispShellMigrated) {
       appSettings.chatFirst = true;
+      appSettings.plainBackground = true;
+      appSettings.glassEnabled = false;
+      appSettings.ambientWeatherEnabled = false;
       await db.set('appSettings', appSettings);
-      await db.set('v2_12_25_chat_first_default', true);
+      await db.set('v2_12_26_crisp_shell_default', true);
     }
 
     // Migrate legacy single googleWorkspace → googleWorkspaces array

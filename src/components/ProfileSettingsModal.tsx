@@ -727,8 +727,8 @@ export function ProfileSettingsModal({ embedded = false, fetchImageModels, testI
                       <span className="text-sm font-black uppercase tracking-widest">Plain Background</span>
                       <span className="text-xs text-ink-3 font-medium mt-0.5 max-w-md">A flat, still backdrop instead of the moving sky. Everything else — glass, accent, layout — stays as it is.</span>
                     </div>
-                    <button onClick={() => setAppSettings((prev: any) => ({ ...prev, plainBackground: !prev.plainBackground }))} className={`w-10 h-5 rounded-full transition-all relative shrink-0 ${appSettings.plainBackground ? 'bg-primary' : 'bg-inset'}`}>
-                      <div className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-all ${appSettings.plainBackground ? 'right-0.5' : 'left-0.5'}`} />
+                    <button onClick={() => setAppSettings((prev: any) => ({ ...prev, plainBackground: prev.plainBackground === false ? true : false }))} className={`w-10 h-5 rounded-full transition-all relative shrink-0 ${appSettings.plainBackground !== false ? 'bg-primary' : 'bg-inset'}`}>
+                      <div className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-all ${appSettings.plainBackground !== false ? 'right-0.5' : 'left-0.5'}`} />
                     </button>
                   </div>
 

@@ -1,5 +1,15 @@
 @import "tailwindcss";
 
+/* Crisp native macOS typography & rendering */
+html,
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  background-color: var(--af-base);
+  color: var(--af-ink);
+}
+
 /* Make Tailwind's dark: variant follow our [data-theme] toggle instead of the OS */
 @custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
 
@@ -33,23 +43,23 @@
 }
 
 [data-theme='dark'] {
-  --af-base: rgba(10, 11, 14, 0.45);
-  --af-panel: rgba(18, 20, 26, 0.55);
-  --af-panel-2: rgba(23, 25, 32, 0.65);
-  --af-inset: rgba(14, 16, 20, 0.40);
-  --af-wash: rgba(255, 255, 255, 0.08);
-  --af-edge: rgba(255, 255, 255, 0.12);
-  --af-edge-2: rgba(255, 255, 255, 0.20);
-  --af-ink: #fdfdfc;
-  --af-ink-2: rgba(255, 255, 255, 0.75);
-  --af-ink-3: rgba(255, 255, 255, 0.50);
+  --af-base: #0d0e11;          /* crisp native macOS sidebar / window base */
+  --af-panel: #141519;         /* primary workspace canvas                 */
+  --af-panel-2: #1c1e24;       /* elevated composer, cards, popovers       */
+  --af-inset: #191b21;         /* recessed controls, pills, inputs         */
+  --af-wash: rgba(255, 255, 255, 0.055);
+  --af-edge: rgba(255, 255, 255, 0.075);
+  --af-edge-2: rgba(255, 255, 255, 0.13);
+  --af-ink: #f2f3f5;
+  --af-ink-2: #a0a5b1;
+  --af-ink-3: #686d7a;
 
-  --af-danger: #f09595;
-  --af-danger-soft: #3a1a1a;
-  --af-success: #5dcaa5;
-  --af-success-soft: #0c2e23;
-  --af-warning: #ef9f27;
-  --af-warning-soft: #332406;
+  --af-danger: #f08a8a;
+  --af-danger-soft: rgba(240, 138, 138, 0.12);
+  --af-success: #4cc38a;
+  --af-success-soft: rgba(76, 195, 138, 0.12);
+  --af-warning: #e5a93c;
+  --af-warning-soft: rgba(229, 169, 60, 0.12);
 }
 
 /* ── Perception glow (GlowOverlay) ────────────────────────────────────────
@@ -194,13 +204,19 @@
 }
 
 [data-sky="dim"] [data-ambient="true"] {
-  --af-ink: #f1f0ec;
-  --af-ink-2: rgba(255, 255, 255, 0.90);
-  --af-ink-3: rgba(255, 255, 255, 0.80);
+  --af-ink: #f2f3f5;
+  --af-ink-2: #a0a5b1;
+  --af-ink-3: #686d7a;
+  --af-panel: #141519;
+  --af-panel-2: #1c1e24;
+  --af-inset: #191b21;
+  --af-on-ink: #141519;
+}
+
+[data-glass="true"][data-sky="dim"] [data-ambient="true"] {
   --af-panel: rgba(0, 0, 0, 0.10);
   --af-panel-2: rgba(0, 0, 0, 0.14);
   --af-inset: rgba(0, 0, 0, 0.20);
-  --af-on-ink: #17171a;
 }
 
 /* The colour that reads ON TOP of a --af-ink fill. A chip painted `bg-ink` flips with the sky —

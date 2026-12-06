@@ -185,13 +185,10 @@ export function ChatInputBar({
   const attachAccept = [DOC_ACCEPT, 'image/*', modelHears ? 'audio/*' : '']
     .filter(Boolean).join(',');
 
-  // The input bar IS frosted, deliberately — it's the one exception to the chat's clear glass. The
-  // conversation above reads through to the wallpaper undistorted; the bar is a control surface, and
-  // frosting is what lifts its small icons off a busy sky enough to be legible. Clear glass here was
-  // tried and the icons vanished into the wallpaper.
+  // One unified elevated matte composer surface (no double-nested blurred boxes).
   return (
-    <div className={`relative w-full bg-white/10 dark:bg-black/5 backdrop-blur-xl border-t border-edge/50 shadow-[0_-8px_32px_rgba(0,0,0,0.1)] pt-4 pb-3 px-3 lg:px-4 z-10 transition-opacity duration-300 ${isChatNearBottom ? 'opacity-100' : 'opacity-30 hover:opacity-100'}`}>
-      <div className="max-w-3xl mx-auto">
+    <div className={`relative w-full z-10 transition-opacity duration-200 ${isChatNearBottom ? 'opacity-100' : 'opacity-85 hover:opacity-100'}`}>
+      <div className="w-full mx-auto">
 
         {/* Error Display */}
         {uploadError && (
@@ -260,9 +257,9 @@ export function ChatInputBar({
               </div>
             </div>
           )}
-        {/* Textarea — with no model connected the whole bar becomes a "connect a model" prompt */}
+        {/* Unified composer card: textarea + quiet single-row toolbar inside one matte surface */}
         <div
-          className={`bg-panel border shadow-sm rounded-3xl transition-all overflow-hidden ${models.length === 0 ? 'border-accent/60 cursor-pointer hover:border-accent hover:bg-accent-soft/20' : 'border-edge-2 focus-within:border-accent'}`}
+          className={`bg-panel-2 border rounded-2xl shadow-[0_8px_28px_rgba(0,0,0,0.28)] transition-colors ${models.length === 0 ? 'border-accent/60 cursor-pointer hover:border-accent' : 'border-edge-2 focus-within:border-accent/60'}`}
           onClick={models.length === 0 ? () => { setWizardStep(3); setShowModelWizard(true); } : undefined}
         >
           <textarea
@@ -290,12 +287,11 @@ export function ChatInputBar({
               // can write the next message), but Enter is swallowed rather than starting/aborting a run.
               if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); onSend(); }
             }}
-            placeholder={models.length === 0 ? 'Connect a model to start chatting →' : `Message ${activeAssistant?.name ?? 'Assistant'}... or type / for commands`}
-            className="w-full bg-transparent p-3 min-h-[52px] max-h-40 resize-none outline-none text-ink placeholder-ink-3 text-sm font-medium custom-scrollbar" rows={1} disabled={(llamaServerPid !== null && llamaPaused) || models.length === 0} />
-        </div>
+            placeholder={models.length === 0 ? 'Connect a model to start chatting →' : `Ask ${activeAssistant?.name ?? 'Docent'} anything... (/ for commands)`}
+            className="w-full bg-transparent px-4 pt-3.5 pb-2 min-h-[48px] max-h-40 resize-none outline-none text-ink placeholder-ink-3 text-[14px] leading-relaxed custom-scrollbar" rows={1} disabled={(llamaServerPid !== null && llamaPaused) || models.length === 0} />
 
-        {/* Mode bar + model selector + actions — single row */}
-        <div className="flex items-center gap-0.5 px-0.5 pt-1" ref={modelDropdownRef}>
+        {/* Mode bar + model selector + actions — single quiet row inside the composer */}
+        <div className="flex items-center gap-0.5 px-2.5 pb-2 pt-0.5" ref={modelDropdownRef}>
           {/* Reasoning modes */}
           <button onClick={() => setIsPlanMode(v => !v)} className={`p-1.5 rounded-full transition-all ${isPlanMode ? 'bg-success-soft text-success' : 'text-ink-2 hover:text-success hover:bg-wash'}`} title="Plan — structured step-by-step response"><ListTodo className="w-3.5 h-3.5" /></button>
           {/* Output modes */}
@@ -316,7 +312,7 @@ export function ChatInputBar({
           <div className="relative" ref={toolPopoverRef}>
             <button onClick={() => setShowToolPopover(v => !v)} className={`p-1.5 rounded-full transition-all ${showToolPopover ? 'bg-wash text-ink-2' : 'text-ink-2 hover:text-ink hover:bg-wash'}`} title="Add tools"><Plus className="w-3 h-3" /></button>
             {showToolPopover && (
-              <div className="absolute bottom-full left-0 mb-2 w-52 bg-white/10 dark:bg-black/10 backdrop-blur-xl border border-edge/50 rounded-2xl shadow-2xl z-[100] p-1.5 animate-in slide-in-from-bottom-2 duration-150">
+              <div className="absolute bottom-full left-0 mb-2 w-52 bg-panel-2 border border-edge-2 rounded-xl shadow-2xl z-[100] p-1.5 animate-in slide-in-from-bottom-2 duration-150">
                 <div className="px-2 py-1 text-[9px] font-medium text-ink-3 uppercase tracking-wider">Pin tools to toolbar</div>
                 <div className="space-y-0.5">
                   {AVAILABLE_TOOLS.map(tool => {
@@ -345,15 +341,15 @@ export function ChatInputBar({
           <div className="flex items-center gap-1 ml-auto">
             {/* Model selector — moved here from its own row */}
             <div className="relative">
-              <button onClick={() => setIsModelDropdownOpen(v => !v)} className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-accent-soft/30 hover:bg-accent-soft/60 border border-accent/10 transition-all shadow-sm">
-                <Zap className="w-3 h-3 text-accent" />
+              <button onClick={() => setIsModelDropdownOpen(v => !v)} className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-inset hover:bg-wash border border-edge transition-colors">
+                <Zap className="w-3 h-3 text-ink-3" />
                 {selectedModel && modelValidation[selectedModel.id] === 'fail' && <span title="Model unreachable"><AlertTriangle className="w-3 h-3 text-danger" /></span>}
                 {selectedModel && modelValidation[selectedModel.id] === 'ok'   && <span title="Model verified"><ShieldCheck   className="w-3 h-3 text-success" /></span>}
-                <span className="text-[11px] font-bold text-accent-strong max-w-[120px] truncate">{selectedModel?.name ?? 'Model'}</span>
-                <ChevronDown className="w-3 h-3 text-accent/50 shrink-0" />
+                <span className="text-[12px] font-medium text-ink-2 max-w-[140px] truncate">{selectedModel?.name ?? 'Model'}</span>
+                <ChevronDown className="w-3 h-3 text-ink-3 shrink-0" />
               </button>
               {isModelDropdownOpen && (
-                <div className="absolute bottom-full right-0 mb-2 w-64 bg-white/10 dark:bg-black/10 backdrop-blur-xl border border-edge/50 rounded-2xl shadow-2xl z-[100] overflow-hidden animate-in slide-in-from-bottom-2 duration-150">
+                <div className="absolute bottom-full right-0 mb-2 w-64 bg-panel-2 border border-edge-2 rounded-xl shadow-2xl z-[100] overflow-hidden animate-in slide-in-from-bottom-2 duration-150">
                   <div className="p-1.5 space-y-1">
                     {(() => {
                       const localModels = models.filter(m => m.isLocal);
@@ -446,6 +442,7 @@ export function ChatInputBar({
             </div>
           </div>
           </div>
+        </div>{/* end unified composer card */}
         </div>{/* end relative wrapper for slash palette */}
       </div>
     </div>
