@@ -458,8 +458,13 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
    * redirected stdout. Stage labels written with console.error were therefore invisible to exactly
    * the person trying to diagnose a hang. Rust's stderr is readable, so every stage goes there.
    */
+  // Stages go to BOTH the stderr trace and the UI. They were trace-only, which is why a turn
+  // that spent thirty seconds searching looked identical to one that was simply slow — the dots
+  // say "busy" and nothing else. Every stage named here is something actually happening, not a
+  // guess, so there is no reason to keep it hidden from the person waiting on it.
   const markStage = useCallback((stage: string) => {
     turnStageRef.current = stage;
+    useChatStore.getState().setTurnStage(stage === 'done' ? '' : stage);
     invoke('dev_log', { line: `turn: ${stage}` }).catch(() => {});
   }, []);
   // Per-chat generation helpers (paired with generatingChats above).
@@ -2477,6 +2482,7 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
       // for this message. Both reuse existing memory files + search_knowledge_semantic.
       
       const activeSpace = useSpaceStore.getState().activeSpaceId;
+      markStage('searching your knowledge');
       const _memorySummary = await loadMemorySummary(_activeAssistant?.id, activeSpace || undefined);
       const { text: _relevantMemory, hits: _relevantMemoryHits } = await retrieveRelevantMemory(userMsg.content, _activeAssistant?.id);
       // What the graph knows about entities this message names. Rides the existing retrieval path
@@ -2521,15 +2527,39 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
       if (capability) {
         useChatStore.getState().setMessages((prev: Record<string, any[]>) => ({ ...prev, [chatId]: [...(prev[chatId] ?? []), { id: toolMsgId, role: 'bot', content: `[ ⚡ Interfacing with ${toolUsed}... ]`, isToolCall: true, isPinned: false, timestamp: Date.now() }] }));
 
-        const result = await capability.execute(capabilityCtx);
-        toolData = result.toolData;
-        foundSources = result.sources;
+        // A throwing capability used to take the whole turn down with it, and leave its
+        // "[ ⚡ Interfacing with … ]" bubble behind forever, because that bubble is written
+        // BEFORE execute() and only removed after. What the user saw was the agent announcing a
+        // search, stopping, and never answering — with the announcement still on screen.
+        //
+        // A failed lookup is not a failed turn. The tool bubble is cleared either way, the
+        // failure is handed to the model as context instead of as an exception, and it answers
+        // with what it has while saying the lookup did not work. Abort is the one exception:
+        // the user stopped it on purpose, so it still unwinds.
+        let result: any = null;
+        let toolError: string | null = null;
+        try {
+          markStage(`searching ${toolUsed}`);
+          result = await capability.execute(capabilityCtx);
+        } catch (err: any) {
+          if (err?.name === 'AbortError' || _controller.signal.aborted) throw err;
+          toolError = String(err?.message ?? err);
+          void invoke('dev_log', { line: `tool: ${toolUsed} failed — ${toolError}` }).catch(() => {});
+        }
 
-        if (result.status.type === 'replace') {
+        if (result) {
+          toolData = result.toolData;
+          foundSources = result.sources;
+        } else {
+          // Say so in the prompt. Silently dropping the result makes the model answer from
+          // nothing while believing it looked, which is the worst of both.
+          toolData = `\n\n[SYSTEM NOTE: ${toolUsed} lookup FAILED — ${toolError}. You have NO results from it. Say the lookup failed and answer only from what you already have; do not invent findings.]`;
+        }
+
+        if (result && result.status.type === 'replace') {
           const finalContent = result.status.content;
           useChatStore.getState().setMessages((prev: Record<string, any[]>) => ({ ...prev, [chatId]: prev[chatId].map((m: any) => m.id === toolMsgId ? { ...m, content: `[ ${finalContent} ]` } : m) }));
         } else {
-          await new Promise(r => setTimeout(r, 800));
           useChatStore.getState().setMessages((prev: Record<string, any[]>) => ({ ...prev, [chatId]: prev[chatId].filter((m: any) => m.id !== toolMsgId) }));
         }
 
@@ -2868,6 +2898,7 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
       clearTimeout(turnWatchdog);
       if (turnStageRef.current !== 'idle') markStage('done');
       turnStageRef.current = 'idle';
+      useChatStore.getState().setTurnStage('');
       // Clear + drop our controller, unless a newer send already took over this chat's slot.
       if (abortControllersRef.current.get(chatId) === _controller) {
         setChatGenerating(chatId, false);

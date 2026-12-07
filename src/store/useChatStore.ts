@@ -14,6 +14,8 @@ interface ChatStore {
   speakingId: string | null;
   chatSearchQuery: string;
   messageQueue: any[];
+  /** What this turn is doing right now, for the in-progress bubble. '' when idle. */
+  turnStage: string;
 
   setChats: (fn: ((prev: any[]) => any[]) | any[]) => void;
   setMessages: (fn: ((prev: Record<string, any[]>) => Record<string, any[]>) | Record<string, any[]>) => void;
@@ -24,6 +26,7 @@ interface ChatStore {
   setEditingMessageContent: (content: string) => void;
   setSpeakingId: (id: string | null) => void;
   setChatSearchQuery: (q: string) => void;
+  setTurnStage: (s: string) => void;
   enqueueMessage: (msg: any) => void;
   dequeueMessage: () => any | undefined;
   clearMessageQueue: () => void;
@@ -43,6 +46,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
   speakingId: null,
   chatSearchQuery: '',
   messageQueue: [],
+  turnStage: '',
 
   setChats: (fn) =>
     set(s => ({ chats: typeof fn === 'function' ? fn(s.chats) : fn })),
@@ -55,6 +59,7 @@ export const useChatStore = create<ChatStore>((set, get) => ({
   setEditingMessageContent: (content) => set({ editingMessageContent: content }),
   setSpeakingId: (id) => set({ speakingId: id }),
   setChatSearchQuery: (q) => set({ chatSearchQuery: q }),
+  setTurnStage: (s) => set({ turnStage: s }),
   enqueueMessage: (msg) => set(s => ({ messageQueue: [...s.messageQueue, msg] })),
   dequeueMessage: () => {
     let nextMsg;

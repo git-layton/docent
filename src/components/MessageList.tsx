@@ -55,6 +55,7 @@ export function MessageList({
   onSendPrompt,
   hideEmptyState,
 }: MessageListProps) {
+  const turnStage = useChatStore(st => st.turnStage);
   // Chips appear only at the very start of a conversation (greeting + reply),
   // once the agent has finished its opening message.
   const groundedChips = useGroundedSuggestions().chips;
@@ -218,8 +219,15 @@ export function MessageList({
                   {hasActionSteps ? (
                     <ActionBubble />
                   ) : (
-                    <div className="p-3 max-w-[92%] shadow-sm glass-sky border border-edge/50 text-ink rounded-2xl rounded-bl-sm">
+                    <div className="p-3 max-w-[92%] shadow-sm glass-sky border border-edge/50 text-ink rounded-2xl rounded-bl-sm flex items-center gap-2">
                       <TypingIndicator inline />
+                      {/* The dots alone say "busy" and nothing else, so thirty seconds of
+                          searching looked exactly like thirty seconds of nothing. The stage is
+                          only ever a real step the turn is actually on — never a guess — so it
+                          is shown when there is one and the dots stand alone when there isn't. */}
+                      {turnStage && (
+                        <span className="text-[12px] text-ink-3">{turnStage}…</span>
+                      )}
                     </div>
                   )}
                 </div>

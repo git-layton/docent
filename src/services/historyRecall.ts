@@ -11,21 +11,18 @@
 // together contribute about 3,600 characters. The carefully score-gated half of the system was a
 // rounding error next to the unmanaged half, and a one-word question shipped 23,078 tokens.
 //
-// ── Why embeddings are cached in memory rather than indexed ──────────────────────────────────
+// ── Why this ranks in memory instead of querying the index ───────────────────────────────────
 // Messages are not files. The existing `search_knowledge_semantic` is scoped by PATH PREFIX over
 // `brain_vectors`, which only ever holds .md/.txt under the Knowledge Core, so conversation text
-// is invisible to it by construction. The two ways to change that are both worse here:
+// is invisible to it by construction. Making it visible would mean a `conversation_vectors`
+// table, a new Rust command, a new ACL entry, and a second retrieval path to keep in step with
+// the first — for data that conversationDigest.ts is already distilling into the real index.
 //
-//   - a `conversation_vectors` table needs a new Rust command, a new ACL entry, and a second
-//     retrieval path to keep in step with the first;
-//   - `rank_by_similarity` re-embeds every candidate on every call, and holds the GLOBAL embedder
-//     mutex while it does — the same mutex the background indexer takes per file.
-//
-// An in-memory cache keyed by message id costs one embed per NEW message and nothing for the rest,
-// so steady state is ~1 embed per turn. This mirrors what topicShift.ts already does with
-// `embed_text`, including the part that matters most: it fails soft. If the embedder is still
-// warming, or anything throws, recall returns nothing and the turn proceeds on its recency window
-// alone. Recall is an improvement to context, never a precondition for answering.
+// So recall rides on `rank_by_similarity`, which embeds the query and every candidate in ONE
+// batch and returns a cosine per candidate. It also fails soft, which is the part that matters
+// most: if the embedder is still warming (it loads lazily, seconds on first use), or anything
+// throws, recall returns nothing and the turn proceeds on its recency window alone. Recall is an
+// improvement to context, never a precondition for answering.
 
 import { invoke } from '@tauri-apps/api/core';
 
@@ -46,39 +43,17 @@ const EMBED_CHARS = 2000;
 
 const isTauri = () => !!((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__);
 
-// Never persisted. Message ids are unique per message, so a stale entry is impossible; the cache
-// simply dies with the process, as topicShift's does.
-const vectors = new Map<string, number[]>();
-
-function cosine(a: number[], b: number[]): number {
-  let dot = 0, na = 0, nb = 0;
-  for (let i = 0; i < a.length && i < b.length; i++) {
-    dot += a[i] * b[i];
-    na += a[i] * a[i];
-    nb += b[i] * b[i];
-  }
-  if (na === 0 || nb === 0) return 0;
-  return dot / (Math.sqrt(na) * Math.sqrt(nb));
-}
-
-async function embed(text: string): Promise<number[] | null> {
-  try {
-    return await invoke<number[]>('embed_text', { text: text.slice(0, EMBED_CHARS) });
-  } catch {
-    return null; // still warming, or unavailable — the caller degrades to recency-only
-  }
-}
-
-/** Vector for a message, from cache or freshly embedded. Returns null if it can't be had. */
-async function vectorFor(msg: any): Promise<number[] | null> {
-  const id = String(msg?.id ?? '');
-  if (!id) return null;
-  const hit = vectors.get(id);
-  if (hit) return hit;
-  const v = await embed(String(msg.content ?? ''));
-  if (v) vectors.set(id, v);
-  return v;
-}
+// ── One batched call, not one call per message ───────────────────────────────────────────────
+// The first version of this cached a vector per message and embedded the misses individually.
+// That meant up to 200 SEQUENTIAL IPC round-trips on the first send after launch, each one
+// acquiring the global embedder mutex that the background indexer also takes. It was measurably
+// slow in exactly the situation it was built to speed up.
+//
+// `rank_by_similarity` already does the right thing: it embeds [query, ...texts] in a SINGLE
+// fastembed batch and returns a cosine per text, holding the mutex once. The mail capability has
+// used it this way all along. Re-scoring each turn costs one call over a few hundred short
+// strings -- milliseconds -- which is invisible next to generation, and it removes a cache whose
+// only purpose was to avoid a cost this never had to pay.
 
 export interface RecalledMessage { msg: any; score: number }
 
@@ -101,16 +76,21 @@ export async function recallOlderMessages(
     .slice(-MAX_CANDIDATES);
   if (!candidates.length) return [];
 
-  const qv = await embed(q);
-  if (!qv) return [];
+  let scores: number[];
+  try {
+    scores = await invoke<number[]>('rank_by_similarity', {
+      query: q.slice(0, EMBED_CHARS),
+      texts: candidates.map(m => String(m.content ?? '').slice(0, EMBED_CHARS)),
+    });
+  } catch {
+    return []; // embedder warming or unavailable — the turn proceeds on its recency window
+  }
+  if (!Array.isArray(scores) || scores.length !== candidates.length) return [];
 
   const scored: RecalledMessage[] = [];
-  for (const msg of candidates) {
-    const v = await vectorFor(msg);
-    if (!v) continue;
-    const score = cosine(qv, v);
-    if (score >= MIN_SCORE) scored.push({ msg, score });
-  }
+  candidates.forEach((msg, i) => {
+    if (scores[i] >= MIN_SCORE) scored.push({ msg, score: scores[i] });
+  });
   if (!scored.length) return [];
 
   // Best-scoring first to spend the budget on the strongest matches...
@@ -145,5 +125,3 @@ export function formatRecalled(recalled: RecalledMessage[]): string {
   ].join('\n');
 }
 
-/** Test seam — the cache is process-global, so tests must be able to reset it. */
-export const __resetRecallCacheForTests = () => vectors.clear();

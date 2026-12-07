@@ -1,10 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
-import {
-  recallOlderMessages,
-  formatRecalled,
-  __resetRecallCacheForTests,
-} from '../../services/historyRecall';
+import { recallOlderMessages, formatRecalled } from '../../services/historyRecall';
 
 // Tier 3 — recall over messages that fell outside the verbatim recency window.
 //
@@ -16,16 +12,17 @@ import {
 
 const msg = (id: string, role: string, content: string) => ({ id, role, content });
 
-/** Pretend the embedder maps each text to a point on a circle, so cosine is controllable. */
-function embedderReturning(byText: (t: string) => number[]) {
+/** Score each candidate by a predicate, mirroring rank_by_similarity's contract. */
+function rankerScoring(scoreOf: (text: string) => number) {
   (invoke as any).mockImplementation((cmd: string, args: any) => {
-    if (cmd === 'embed_text') return Promise.resolve(byText(String(args.text)));
+    if (cmd === 'rank_by_similarity') {
+      return Promise.resolve((args.texts as string[]).map(t => scoreOf(t)));
+    }
     return Promise.resolve(null);
   });
 }
 
 beforeEach(() => {
-  __resetRecallCacheForTests();
   (window as any).__TAURI_INTERNALS__ = {};
   vi.clearAllMocks();
 });
@@ -33,7 +30,7 @@ beforeEach(() => {
 describe('recallOlderMessages', () => {
   it('returns the older messages that score above the cutoff', async () => {
     // "banana" messages align with a banana query; "weather" ones are orthogonal.
-    embedderReturning(t => (t.includes('banana') ? [1, 0] : [0, 1]));
+    rankerScoring(t => (t.includes('banana') ? 0.9 : 0.1));
     const older = [
       msg('o1', 'user', 'what do you know about banana bread recipes'),
       msg('o2', 'user', 'the weather tomorrow looks cold and wet outside'),
@@ -47,7 +44,7 @@ describe('recallOlderMessages', () => {
 
   it('returns recalled messages in conversation order, not by score', async () => {
     // A recalled exchange has to read as a conversation; ordering by relevance scrambles it.
-    embedderReturning(t => (t.includes('x') ? [1, 0] : [0, 1]));
+    rankerScoring(t => (t.includes('xxxx') ? 0.9 : 0.1));
     const older = [msg('first', 'user', 'xxxx the original question asked here'), msg('second', 'bot', 'xxxx and the answer that followed it')];
 
     const got = await recallOlderMessages('xxxx', older, 10_000);
@@ -56,7 +53,7 @@ describe('recallOlderMessages', () => {
   });
 
   it('honours the char budget', async () => {
-    embedderReturning(() => [1, 0]);
+    rankerScoring(() => 0.9);
     const older = [
       msg('a', 'user', 'a'.repeat(400)),
       msg('b', 'user', 'b'.repeat(400)),
@@ -80,14 +77,14 @@ describe('recallOlderMessages', () => {
   });
 
   it('returns nothing when no message clears the cutoff', async () => {
-    embedderReturning(t => (t.includes('query') ? [1, 0] : [0, 1]));
+    rankerScoring(() => 0.1);
     const older = [msg('a', 'user', 'completely unrelated older content here')];
 
     expect(await recallOlderMessages('query', older, 10_000)).toEqual([]);
   });
 
   it('is a no-op with no budget, no candidates, or no query', async () => {
-    embedderReturning(() => [1, 0]);
+    rankerScoring(() => 0.9);
     const older = [msg('a', 'user', 'some older message text here')];
 
     expect(await recallOlderMessages('q', older, 0)).toEqual([]);
@@ -95,21 +92,20 @@ describe('recallOlderMessages', () => {
     expect(await recallOlderMessages('   ', older, 10_000)).toEqual([]);
   });
 
-  it('embeds each message once and reuses it on later turns', async () => {
-    // The whole reason the cache exists: without it every turn re-embeds the entire backlog.
-    embedderReturning(() => [1, 0]);
-    const older = [msg('a', 'user', 'a stable older message that persists'), msg('b', 'user', 'another older message long enough to count')];
+  it('scores the whole backlog in ONE call, not one call per message', async () => {
+    // The first version awaited an embed per candidate inside a loop: up to 200 sequential IPC
+    // round-trips on the first send, each taking the global embedder mutex. That was slow in
+    // exactly the situation recall exists to improve.
+    rankerScoring(() => 0.9);
+    const older = Array.from({ length: 40 }, (_, i) => msg(`m${i}`, 'user', `an older message number ${i} with enough text`));
 
-    await recallOlderMessages('first query', older, 10_000);
-    const afterFirst = (invoke as any).mock.calls.length;
+    await recallOlderMessages('some query', older, 10_000);
 
-    await recallOlderMessages('second query', older, 10_000);
-    const afterSecond = (invoke as any).mock.calls.length;
-
-    // Second turn embeds only the new query, not the two cached messages.
-    expect(afterFirst).toBe(3); // query + 2 messages
-    expect(afterSecond - afterFirst).toBe(1);
+    const rankCalls = (invoke as any).mock.calls.filter((c: any[]) => c[0] === 'rank_by_similarity');
+    expect(rankCalls).toHaveLength(1);
+    expect(rankCalls[0][1].texts).toHaveLength(40);
   });
+
 });
 
 describe('formatRecalled', () => {
