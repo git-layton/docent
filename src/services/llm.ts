@@ -3,6 +3,8 @@ import { renderAmbientContext } from './context/ambient';
 import { trustOfToolSource } from './trust';
 import { renderVoiceBlock } from './voice';
 import { logInfo } from '../lib/log';
+import { selectRecencyWindow, RECENCY_CHARS } from './historySelection';
+import { recallOlderMessages, formatRecalled, RECALL_CHARS } from './historyRecall';
 
 // Token context windows used to auto-detect a limit from a model id (substring match, first hit
 // wins — keep specific keys ABOVE their generic prefixes). Fallback only: an explicit
@@ -273,25 +275,11 @@ export const isConversationalMessage = (m: any): boolean => {
   return !firstLine.includes('⚠️');
 };
 
-export const trimHistoryChars = (msgs: any[], charLimit: number) => {
-  if (!charLimit || charLimit <= 0) return msgs;
-  const pinned = msgs.filter(m => m.isPinned);
-  const unpinned = msgs.filter(m => !m.isPinned && !m.isToolCall);
-  const pinnedLen = pinned.reduce((acc, m) => acc + String(m.content ?? '').length, 0);
-  let budget = charLimit - pinnedLen;
-  const kept = [];
-  for (let i = unpinned.length - 1; i >= 0; i--) {
-    const len = String(unpinned[i].content ?? '').length;
-    if (budget - len < 0 && kept.length > 0) break;
-    budget -= len;
-    kept.unshift(unpinned[i]);
-  }
-  while (kept.length > 0 && kept[0].role === 'bot') kept.shift();
-  // Restore the input's chronological order by position — never by parsing timestamps out of
-  // message-id strings, which silently breaks the moment the id format changes.
-  const orderIndex = new Map(msgs.map((m, i) => [m, i]));
-  return [...pinned, ...kept].sort((a, b) => (orderIndex.get(a) ?? 0) - (orderIndex.get(b) ?? 0));
-};
+// Thin wrapper over the shared selector. The body used to live here, and an inline copy of it
+// lived in App.tsx's `forgettingIndex` — two implementations deciding the same thing with two
+// different budgets. See historySelection.ts for why characters, and why 6,000.
+export const trimHistoryChars = (msgs: any[], charLimit: number) =>
+  selectRecencyWindow(msgs, charLimit).kept;
 
 export const fetchWithRetry = async (url: string, options: any, retries = 3, signal?: AbortSignal, returnRaw = false): Promise<any> => {
   let delay = 1000;
@@ -922,7 +910,31 @@ export const generateTextResponse = async ({ messages, modelConfig, profile, use
   // Drop error/stopped bubbles BEFORE trimming: they are app chrome, not conversation, and
   // feeding them back makes the model reason from failures that never happened. Filtering here
   // rather than at each call site means chat, spotlight and routines all get it.
-  const safeMessages = trimHistoryChars((messages ?? []).filter(isConversationalMessage), historyBudget);
+  const conversational = (messages ?? []).filter(isConversationalMessage);
+
+  // ── How much history to send ────────────────────────────────────────────────────────────────
+  // `historyBudget` is RESIDUAL — whatever the system prompt and attachments left over. Filling
+  // all of it by recency is what made a one-word question ship 23,078 tokens: the prompt was sized
+  // by what fit, not by what the question needed.
+  //
+  // So the budget is split. A bounded verbatim window carries the recent turns, because
+  // coreference cannot be retrieved for ("do that again" means nothing without them). Everything
+  // older is reached by relevance instead, which is the same discipline Tier 2 already applies to
+  // the Knowledge Core. Both halves draw from `historyBudget` and neither can exceed it, so the
+  // `contextUsed > limit` guard above stays exactly as true as it was.
+  const recencyChars = Math.min(RECENCY_CHARS, historyBudget);
+  const { kept, older } = selectRecencyWindow(conversational, recencyChars);
+  const safeMessages = kept;
+
+  // Recall is additive and best-effort: it reaches further back when it can, and when it cannot —
+  // embedder still warming, no Tauri, nothing scoring above the cutoff — the turn proceeds on the
+  // recency window alone rather than failing.
+  const lastUserMsg = [...conversational].reverse().find((m: any) => m.role === 'user');
+  const recalled = await recallOlderMessages(
+    String(lastUserMsg?.content ?? ''),
+    older,
+    Math.min(RECALL_CHARS, Math.max(0, historyBudget - recencyChars)),
+  );
 
   // A model must not receive raw parts it can't decode (it would error). Images are stripped when
   // the model can't see (and were described into text above); audio is stripped when it can't hear
@@ -956,7 +968,12 @@ export const generateTextResponse = async ({ messages, modelConfig, profile, use
         .map((d: any) => `[ATTACHED DOC: ${docLabel(d)}]\n${docBody(d)}`)
         .join('\n\n')
     : '';
-  const fullSystem = systemPrompt + attachedContext;
+  // Recalled history goes AFTER the stable instruction blocks and before the live conversation,
+  // which is both where it belongs semantically and where it costs least: it changes per query,
+  // and anything volatile placed earlier drags the stable prefix out of the engine's KV cache
+  // (see the clock note near dateStr).
+  const recalledBlock = recalled.length ? '\n\n' + formatRecalled(recalled) : '';
+  const fullSystem = systemPrompt + attachedContext + recalledBlock;
 
   logInfo('llm', `--- EXACT PROMPT SENT TO MODEL ---\n${fullSystem}\n----------------------------------`);
 
@@ -972,6 +989,7 @@ export const generateTextResponse = async ({ messages, modelConfig, profile, use
   void devLog(
     `prompt: ${Math.round(promptChars / 1000)}k chars (~${Math.round(promptChars / TOKEN_TO_CHARS / 1000)}k tok) ` +
     `= system ${Math.round(systemPrompt.length / 1000)}k + docs ${Math.round(attachedContext.length / 1000)}k + history ${Math.round(histChars / 1000)}k ` +
+    `+ recall ${Math.round(recalledBlock.length / 1000)}k (${recalled.length} of ${older.length} older) ` +
     `· budget ${Math.round(limit / 1000)}k`,
   );
 

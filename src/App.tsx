@@ -17,6 +17,8 @@ import { useBrowserStore } from './store/useBrowserStore';
 import { useJobStore } from './store/useJobStore';
 
 import { getContextLimit, charBudget, validateModel, buildSystemPrompt, getSystemPromptBreakdown, generateTextResponse, fetchWithRetry, humanizeLlmError, modelSupportsAudio, supportsVision, resolveVisionRoute, describeImage } from './services/llm';
+import { selectRecencyWindow, RECENCY_CHARS } from './services/historySelection';
+import { buildConversationDigest, MIN_MESSAGES_TO_DIGEST } from './services/conversationDigest';
 import { assessContextHealth } from './services/contextHealth';
 import { buildAmbientContext } from './services/context/ambient';
 import { useToolContextStore } from './store/useToolContextStore';
@@ -954,23 +956,18 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
   );
 
   // Index in activeMessages where the agent's context window begins (messages before = forgotten)
+  // Where the "context boundary" divider goes. This used to re-implement the packing loop inline,
+  // with a different budget from the one llm.ts actually used — so the line shown to the user and
+  // the cut the model experienced were never quite the same, and nothing tested that they agreed.
+  // Both now call selectRecencyWindow with the same bound.
   const forgettingIndex = useMemo(() => {
     if (!activeMessages.length || !selectedModel) return -1;
-    const contextLimitChars = charBudget(selectedModel.contextLimit);
-    const pinned = activeMessages.filter((m: any) => m.isPinned);
-    const unpinned = activeMessages.filter((m: any) => !m.isPinned && !m.isToolCall);
-    const pinnedLen = pinned.reduce((acc: number, m: any) => acc + String(m.content ?? '').length, 0);
-    let budget = Math.max(1000, contextLimitChars - systemPromptLen) - pinnedLen;
-    const kept: any[] = [];
-    for (let i = unpinned.length - 1; i >= 0; i--) {
-      const len = String(unpinned[i].content ?? '').length;
-      if (budget - len < 0 && kept.length > 0) break;
-      budget -= len;
-      kept.unshift(unpinned[i]);
-    }
-    if (kept.length === unpinned.length) return -1;
-    const firstKeptId = kept[0]?.id;
-    if (!firstKeptId) return -1;
+    const residual = Math.max(1000, charBudget(selectedModel.contextLimit) - systemPromptLen);
+    const { droppedCount, firstKeptId } = selectRecencyWindow(
+      activeMessages,
+      Math.min(RECENCY_CHARS, residual),
+    );
+    if (droppedCount === 0 || !firstKeptId) return -1;
     return activeMessages.findIndex((m: any) => m.id === firstKeptId);
   }, [activeMessages, systemPromptLen, selectedModel]);
 
@@ -1569,6 +1566,59 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
     if (result?.blocked) { console.warn('[Memory] write blocked:', result.error); return { ok: false, updated: false }; }
     return { ok: true, updated: false };
   }, [findDuplicateMemoryPath]);
+
+  // ── Stage 3: distil rotated-out conversation into the Knowledge Core ────────────────────────
+  // The recency window plus semantic recall (historySelection / historyRecall) keep the prompt
+  // small, but both live in memory: the embedding cache dies with the process, and recall can
+  // only see messages still held for THIS chat. Writing a digest to disk closes both gaps — the
+  // file watcher indexes it within seconds, after which Tier-2 retrieval reaches it like any
+  // other Knowledge Core document, across chats and across restarts.
+  //
+  // Deliberately separate from evaluateDroppedMessages above: that triages INDIVIDUAL messages
+  // for salience, this preserves the shape of an exchange. They complement rather than race —
+  // different watermarks, different outputs.
+  useEffect(() => {
+    if (forgettingIndex <= 0 || !activeAssistant || !activeChatId) return;
+    const fallen = activeMessages.slice(0, forgettingIndex);
+    if (fallen.length < MIN_MESSAGES_TO_DIGEST) return;
+
+    let cancelled = false;
+    (async () => {
+      // Watermark lives on disk, not in a ref: a digest written then repeated on every restart
+      // would fill the Knowledge Core with near-duplicates of the same conversation.
+      const marks = ((await db.get('digestedThrough', {})) ?? {}) as Record<string, string>;
+      const lastId = marks[activeChatId];
+      const startAt = lastId ? fallen.findIndex((m: any) => m.id === lastId) + 1 : 0;
+      const pending = fallen.slice(startAt);
+      if (cancelled || pending.length < MIN_MESSAGES_TO_DIGEST) return;
+
+      const digest = buildConversationDigest({
+        messages: pending,
+        agentId: activeAssistant.id,
+        spaceId: activeSpaceId ?? null,
+        chatId: activeChatId,
+      });
+      if (!digest || cancelled) return;
+
+      const afp = useMemoryStore.getState().agentForgePath;
+      if (!afp) return;
+
+      const res = await writeMemoryDeduped({
+        newPath: `${afp}/${digest.path}`,
+        content: digest.content,
+        commitMessage: `digest: ${digest.messageCount} messages from ${digest.title}`,
+        agentId: activeAssistant.id,
+        dedupText: digest.title,
+        destination: 'memory',
+      }).catch(() => ({ ok: false, updated: false }));
+
+      if (!res.ok || cancelled) return;
+      await db.set('digestedThrough', { ...marks, [activeChatId]: digest.throughMessageId });
+      invalidateMemorySummary();
+    })().catch(() => {});
+
+    return () => { cancelled = true; };
+  }, [forgettingIndex, activeMessages, activeAssistant, activeChatId, activeSpaceId, writeMemoryDeduped]);
 
   // Agent self-edit: lets the agent durably write/update its OWN memory mid-conversation via a
   // forge:action {"tool":"memory","op":"save"} block — the MemGPT-style self-editing piece. Routes
