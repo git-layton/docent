@@ -37,6 +37,60 @@ export function formatShortDate(ms: number): string {
   return `${MONTH_NAMES[d.getMonth()]} ${d.getDate()}`;
 }
 
+/** True for a bare 'YYYY-MM-DD' (an all-day date), false for a datetime. */
+export function isDateOnly(iso: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(iso);
+}
+
+/**
+ * The LOCAL day an ISO date or datetime falls on. Never slice a datetime instead: stored times are
+ * UTC, so a 10 PM Eastern game on Dec 21 reads '2026-12-22T03:00:00Z' and slicing files it a day late.
+ */
+export function localDayOf(iso: string): string {
+  if (isDateOnly(iso)) return iso;
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso.slice(0, 10) : toLocalISODate(d);
+}
+
+/** ISO → epoch ms. A bare date anchors to local midnight, not UTC midnight. */
+export function eventMs(iso: string): number {
+  if (!isDateOnly(iso)) return Date.parse(iso);
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(y, m - 1, d).getTime();
+}
+
+type EventTimes = { start: string; end?: string; allDay: boolean };
+
+/**
+ * Every local day an event should appear on. All-day events cover start through end inclusive. A
+ * timed event stays on the day it starts, even past midnight, unless it runs a full day or more.
+ */
+export function eventDays(ev: EventTimes): string[] {
+  const first = localDayOf(ev.start);
+  if (!ev.end) return [first];
+  const startMs = eventMs(ev.start);
+  const endMs = eventMs(ev.end);
+  if (!(endMs > startMs)) return [first];
+  if (!ev.allDay && endMs - startMs < 24 * 60 * 60_000) return [first];
+  // A timed end at exactly midnight belongs to the day before.
+  const last = ev.allDay ? localDayOf(ev.end) : toLocalISODate(new Date(endMs - 1));
+  const days: string[] = [];
+  for (let day = first; day <= last && days.length < 366; day = addISODays(day, 1)) days.push(day);
+  return days;
+}
+
+/** '10:00 PM', or 'All day'. */
+export function eventTimeLabel(ev: EventTimes): string {
+  return ev.allDay ? 'All day' : formatTime(eventMs(ev.start));
+}
+
+/** 'Mon, Dec 21, 10:00 PM', or 'Mon, Dec 21' for an all-day event. */
+export function eventWhenLabel(ev: EventTimes): string {
+  const d = new Date(eventMs(ev.start));
+  const day = `${WEEKDAYS[d.getDay()]}, ${MONTH_NAMES[d.getMonth()]} ${d.getDate()}`;
+  return ev.allDay ? day : `${day}, ${formatTime(d.getTime())}`;
+}
+
 export interface CalEventSlice { title: string; startMs: number; endMs: number; allDay: boolean }
 
 /**

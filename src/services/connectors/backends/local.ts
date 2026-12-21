@@ -1,15 +1,18 @@
 // Local backend — wraps the existing IndexedDB-backed stores so "local" is just another connector.
-// Calendar events ← useTaskStore.recurringEvents (yearly all-day). Tasks ← useTaskStore.tasks.
+// Calendar events ← useTaskStore.recurringEvents (yearly all-day) + calendarEvents (one-time). Tasks ← useTaskStore.tasks.
 // Notes ← a dedicated `db` key (no prior local notes store existed).
 
 import { db } from '../../database';
 import { useTaskStore } from '../../../store/useTaskStore';
+import type { CalendarEvent } from '../../../store/useTaskStore';
+import { eventDays, localDayOf } from '../../../lib/dates';
+import { generateId } from '../../../lib/id';
 import type {
   CalEvent, CalendarConnector, CalendarRef, NewCalEvent, NewTaskItem,
   NoteItem, NotesConnector, TasksConnector,
 } from '../types';
 import {
-  recurringEventOccurrence, taskToTaskItem, yearsInRange,
+  calendarEventToCalEvent, movedEventTimes, normalizeEventTimes, recurringEventOccurrence, taskToTaskItem, yearsInRange,
 } from '../mappers';
 
 const genId = (p: string) => `${p}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
@@ -29,19 +32,24 @@ export const localCalendar: CalendarConnector = {
     return [LOCAL_CAL];
   },
   async listEvents(startISO, endISO) {
-    const events = useTaskStore.getState().recurringEvents;
-    const years = yearsInRange(startISO, endISO);
+    const from = localDayOf(startISO);
+    const to = localDayOf(endISO);
+    const { recurringEvents, calendarEvents } = useTaskStore.getState();
     const out: CalEvent[] = [];
-    for (const ev of events) {
-      for (const y of years) {
+    for (const ev of recurringEvents) {
+      for (const y of yearsInRange(from, to)) {
         const occ = recurringEventOccurrence(ev, y);
-        if (occ.start >= startISO && occ.start <= endISO) out.push(occ);
+        if (occ.start >= from && occ.start <= to) out.push(occ);
       }
+    }
+    for (const ev of calendarEvents) {
+      if (eventDays(ev).some(day => day >= from && day <= to)) out.push(calendarEventToCalEvent(ev));
     }
     return out;
   },
   async createEvent(e: NewCalEvent) {
-    // The local store only models yearly recurring all-day events (birthdays/anniversaries/custom).
+    if (e.recurrence !== 'yearly') return (await createLocalEvents([e]))[0];
+    // Yearly events are all-day birthdays, anniversaries and the like.
     const [y, m, d] = e.start.split('-').map(Number);
     useTaskStore.getState().addRecurringEvent({
       type: 'custom',
@@ -57,7 +65,21 @@ export const localCalendar: CalendarConnector = {
   },
   async updateEvent(id, patch) {
     const rid = recurringIdFromOccurrence(id);
-    if (!rid) return;
+    if (!rid) {
+      await useTaskStore.getState().changeCalendarEvents(events => events.map(ev => {
+        if (ev.id !== id) return ev;
+        const { title, location, notes, start, end, allDay } = patch;
+        const moved = start !== undefined || end !== undefined || allDay !== undefined;
+        return {
+          ...ev,
+          ...(title !== undefined && { title }),
+          ...(location !== undefined && { location }),
+          ...(notes !== undefined && { notes }),
+          ...(moved && movedEventTimes(ev, { start, end, allDay })),
+        };
+      }));
+      return;
+    }
     const p: any = {};
     if (patch.title !== undefined) p.name = stripEmoji(patch.title);
     if (patch.start) {
@@ -70,8 +92,29 @@ export const localCalendar: CalendarConnector = {
   async deleteEvent(id) {
     const rid = recurringIdFromOccurrence(id);
     if (rid) useTaskStore.getState().deleteRecurringEvent(rid);
+    else await deleteLocalEvents([id]);
   },
+  createEvents: createLocalEvents,
+  deleteEvents: deleteLocalEvents,
 };
+
+/** Add one-time events in a single save, so a season of games is all there or not there at all. */
+async function createLocalEvents(events: NewCalEvent[]): Promise<string[]> {
+  const created: CalendarEvent[] = events.map(e => ({
+    id: generateId('cal'),
+    title: e.title.trim(),
+    ...normalizeEventTimes(e),
+    ...(e.location && { location: e.location }),
+    ...(e.notes && { notes: e.notes }),
+  }));
+  await useTaskStore.getState().changeCalendarEvents(saved => [...saved, ...created]);
+  return created.map(ev => ev.id);
+}
+
+async function deleteLocalEvents(ids: string[]): Promise<void> {
+  const gone = new Set(ids);
+  await useTaskStore.getState().changeCalendarEvents(events => events.filter(ev => !gone.has(ev.id)));
+}
 
 const LOCAL_LIST: CalendarRef = { id: 'local', title: 'On this Mac', writable: true };
 

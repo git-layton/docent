@@ -31,7 +31,8 @@ export const db = {
     } catch { return defaultVal; }
   },
 
-  async set(key: string, val: any) {
+  /** Resolves false when the save failed, for callers that must not report success. */
+  async set(key: string, val: any): Promise<boolean | void> {
     try {
       await this.init();
       if (this.store) {
@@ -41,6 +42,7 @@ export const db = {
         // localStorage fallback only when Tauri store is unavailable
         localStorage.setItem(key, JSON.stringify(val));
       }
-    } catch (e) { console.error("DB Save Error:", e); }
+      return true;
+    } catch (e) { console.error("DB Save Error:", e); return false; }
   },
 };

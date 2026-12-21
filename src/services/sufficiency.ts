@@ -162,7 +162,8 @@ export function assessSufficiency(input: SufficiencyInput): SufficiencyVerdict {
         : `Your library barely touches this — ${Math.round(termCoverage * 100)}% of what you asked about appears in it.`,
       directive:
         'CONTEXT IS INSUFFICIENT. The retrieved material does not support an answer to this ' +
-        'question. Say so plainly and offer to go read about it. Do NOT answer from your own ' +
+        'question. If it is something you can look up with an action, look it up before you answer. ' +
+        'Otherwise say so plainly and offer to go read about it. Do NOT answer from your own ' +
         'general knowledge as though it were sourced — if you do share what you know, label it ' +
         'explicitly as your own knowledge rather than something from the user\'s library.',
     };

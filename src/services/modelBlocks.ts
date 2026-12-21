@@ -98,6 +98,8 @@ const AGENT_ACTION_OP_SCHEMAS: Record<string, z.ZodType<unknown>> = {
   }),
   'desktop.click': z.looseObject({ targetLabel: z.string().min(1) }),
   'web.search': z.looseObject({ query: z.string().min(1) }),
+  'schedule.find': z.looseObject({ team: z.string().min(1), league: looseStr }),
+  'schedule.follow': z.looseObject({ team: z.string().min(1), league: looseStr }),
   // Card ops — consolidated replacements for the legacy ```event/```save/```profile blocks.
   // They render as editable/confirm cards (never auto-execute), so field tolerance mirrors the
   // cards: EventCard repairs anything; updates/deletes need the id; save needs content; profile

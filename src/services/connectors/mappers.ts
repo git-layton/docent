@@ -2,7 +2,8 @@
 // backend-agnostic connector models. No I/O here — kept pure so it's unit-testable without any
 // native APIs (these are exercised by src/tests/services/connectors.test.ts).
 
-import type { RecurringEvent } from '../../store/useTaskStore';
+import type { CalendarEvent, RecurringEvent } from '../../store/useTaskStore';
+import { eventMs, isDateOnly, toLocalISODate } from '../../lib/dates';
 import type { CalEvent, NewCalEvent, NewTaskItem, TaskItem } from './types';
 
 const EVENT_EMOJI: Record<RecurringEvent['type'], string> = {
@@ -50,6 +51,50 @@ export function recurringEventToNativeEvent(ev: RecurringEvent, currentYear: num
     allDay: true,
     recurrence: 'yearly',
   };
+}
+
+const HOUR_MS = 60 * 60_000;
+
+/**
+ * Settle an event's times before it is stored: all-day events become plain dates, timed events
+ * become UTC datetimes, and a missing or backwards end becomes one hour (or the same day).
+ * Throws on a start nobody could place on a calendar, rather than saving a guess.
+ */
+export function normalizeEventTimes(e: { start: string; end?: string; allDay?: boolean }): Pick<CalendarEvent, 'start' | 'end' | 'allDay'> {
+  const startMs = eventMs(e.start);
+  if (Number.isNaN(startMs)) throw new Error(`“${e.start}” isn't a date I can use.`);
+  if (e.allDay ?? isDateOnly(e.start)) {
+    const start = e.start.slice(0, 10);
+    const end = (e.end ?? '').slice(0, 10);
+    return { start, end: isDateOnly(end) && end > start ? end : start, allDay: true };
+  }
+  const endMs = e.end ? eventMs(e.end) : NaN;
+  return {
+    start: new Date(startMs).toISOString(),
+    end: new Date(endMs > startMs ? endMs : startMs + HOUR_MS).toISOString(),
+    allDay: false,
+  };
+}
+
+/** New times for an event being edited. Moving only the start keeps the event's length. */
+export function movedEventTimes(
+  ev: Pick<CalendarEvent, 'start' | 'end' | 'allDay'>,
+  patch: { start?: string; end?: string; allDay?: boolean },
+): Pick<CalendarEvent, 'start' | 'end' | 'allDay'> {
+  const start = patch.start ?? ev.start;
+  const allDay = patch.allDay ?? isDateOnly(start);
+  let end = patch.end;
+  if (!end && allDay === ev.allDay) {
+    const lengthMs = eventMs(ev.end) - eventMs(ev.start);
+    const endMs = eventMs(start) + lengthMs;
+    if (!Number.isNaN(endMs)) end = allDay ? toLocalISODate(new Date(endMs)) : new Date(endMs).toISOString();
+  }
+  return normalizeEventTimes({ start, end, allDay });
+}
+
+/** Local one-time event → connector CalEvent. */
+export function calendarEventToCalEvent(ev: CalendarEvent): CalEvent {
+  return { ...ev, recurrence: 'none', source: 'local' };
 }
 
 /** Local store task → connector TaskItem. */

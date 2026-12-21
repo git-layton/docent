@@ -12,6 +12,8 @@ import { useAgentStore, DEFAULT_ASSISTANT } from './store/useAgentStore';
 import { useSettingsStore, isLocalProvider } from './store/useSettingsStore';
 import { useMemoryStore } from './store/useMemoryStore';
 import { useTaskStore } from './store/useTaskStore';
+import { useScheduleStore } from './store/useScheduleStore';
+import { syncFollowedSchedules } from './services/schedules/sync';
 import { useUIStore } from './store/useUIStore';
 import { useBrowserStore } from './store/useBrowserStore';
 import { useJobStore } from './store/useJobStore';
@@ -22,9 +24,12 @@ import { buildConversationDigest, MIN_MESSAGES_TO_DIGEST } from './services/conv
 import { assessContextHealth } from './services/contextHealth';
 import { buildAmbientContext } from './services/context/ambient';
 import { useToolContextStore } from './store/useToolContextStore';
-import { parseAgentActions, actionNeedsApproval, executeAgentAction, describeAction, resolveActionTargets, isCardAction, renderCardActionBlocks, stripActionBlocks, type AgentAction } from './services/agentActions';
+import { actionNeedsApproval, executeAgentAction, describeAction, resolveActionTargets, isCardAction, type AgentAction } from './services/agentActions';
 import { useReceiptStore } from './services/receipts';
-import { useAgentActivityStore, activityLabel, receiptsSince } from './store/useAgentActivityStore';
+import { canvasBlock, replyReasoning, splitReply, visibleReply } from './services/replyParts';
+import { activityLabel, receiptsSince } from './services/agentActivity';
+import { runAgentTurn, type TurnResult, type TurnStep } from './services/agentTurn';
+import { lookupLabel, OUTSIDE_ROUTES, plainStatus, plural, routeLabel, runLookup, type MessageCard } from './services/lookups';
 import { parseModelBlock } from './services/modelBlocks';
 import { trustOfToolSource } from './services/trust';
 import { loadMemorySummary, retrieveRelevantMemory, invalidateMemorySummary } from './services/memoryContext';
@@ -32,7 +37,7 @@ import { retrieveGraphContext } from './services/graphContext';
 import { searchWebHistory, renderWebRecall } from './services/webHistory';
 import { normalizeChatRecord, scopeAgentsForChat, buildChannelPromptAddendum, getParticipantAgents, extractMentionedAgentIds } from './services/channels';
 import { runIntegrationTools } from './services/integrations';
-import { buildGatekeeperMemoryWrite, evaluateMemoryGate, extractMemoryCandidateText, selectPrimaryToolRoute, shouldPersistGatekeeperDecision } from './services/memoryGatekeeper';
+import { buildGatekeeperMemoryWrite, evaluateMemoryGate, extractMemoryCandidateText, selectToolRoutes, shouldPersistGatekeeperDecision, type ToolRoute } from './services/memoryGatekeeper';
 import { generateNodeId, upsertGraphNode } from './services/graphEntityExtractor';
 import { ingestMemoryIntoGraph } from './services/conversationGraph';
 import { runGraphMigrations } from './services/graphMigrations';
@@ -83,8 +88,8 @@ import { CanvasPanel } from './components/CanvasPanel';
 import { PlannerPanel } from './components/PlannerPanel';
 import { KnowledgeGraphPanel } from './components/KnowledgeGraphPanel';
 import { ActivityPanel } from './components/ActivityMonitor';
-import { TypingIndicator } from './components/ui/TypingIndicator';
-import { ThoughtProcess } from './components/ui/ThoughtProcess';
+import { StepTimeline } from './components/ui/StepTimeline';
+import { ScheduleCard } from './components/ScheduleCard';
 import { FormattedText } from './components/ui/FormattedText';
 import { OmniTabBar } from './components/OmniTabBar';
 import { StartPage } from './components/StartPage';
@@ -119,7 +124,7 @@ const MAX_FILE_SIZE = 100 * 1024 * 1024; // 100MB Limit
 const MEMORY_DEDUP_MIN_SCORE = 0.88;
 
 // ─── UI Sub-components moved to src/components/ui/ ────────────────────────────
-// AgentIcon, BOT_COLORS, TypingIndicator, ThoughtProcess, FormattedText,
+// AgentIcon, BOT_COLORS, StepTimeline, FormattedText,
 // INLINE_FORMAT_REGEX, WysiwygEditor are imported above.
 
 // ─── Main App ─────────────────────────────────────────────────────────────────
@@ -315,34 +320,27 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
     }
   }, [showToast]);
 
-  // After an agent reply, run any forge:action blocks it emitted, and strip the raw blocks from the
-  // message. `turnIngestedUntrusted` = this turn's context included untrusted-external content (a viewed
-  // web page / received mail / messages). When true (trust §3 rule 2) NOTHING auto-applies: agent
-  // self-memory + playbook capture/run are skipped (agent-initiated, the prime injection target) and
-  // every user-facing tool write routes to the approval queue instead of running silently.
-  const handleAgentActions = async (text: string, chatId: string, botId: string, turnIngestedUntrusted = false, signal?: AbortSignal) => {
-    const actions = parseAgentActions(text);
-    if (actions.length === 0) return;
-    // Mark the top of the receipt ledger before anything runs. Every receipt appended past this
-    // point belongs to THIS turn, which is what lets the reply carry its own audit trail instead
-    // of the user having to go dig through the Activity Center to find out what just happened.
-    const receiptMark: string | null = useReceiptStore.getState().receipts[0]?.id ?? null;
-    const activity = useAgentActivityStore.getState();
-    // Seed the whole plan, not just a "Working" placeholder — the bubble can then show what is
-    // coming, not only what is happening, which is the difference between progress and a spinner.
-    activity.beginSteps(actions.map(a => activityLabel(String(a.tool ?? ''), String(a.op ?? ''))));
-    // Card actions (event/library/profile) don't execute — they render as the app's existing
-    // editable/confirm cards. Translate them back into the legacy fenced blocks the message
-    // renderer understands, and splice them into the displayed message in place of the stripped
-    // forge:action block, so the user still sees the card.
-    const cardBlocks = renderCardActionBlocks(actions);
-    const stripped = stripActionBlocks(text);
-    const cleaned = cardBlocks ? `${stripped}\n\n${cardBlocks}`.trim() : stripped;
-    if (cleaned !== text) {
-      useChatStore.getState().setMessages((prev: Record<string, any[]>) => ({
-        ...prev,
-        [chatId]: (prev[chatId] ?? []).map((m: any) => (m.id === botId ? { ...m, content: cleaned } : m)),
-      }));
+  // Apply the changes an agent asked for in its reply, and say what became of each one: the lines
+  // returned go back to the model, so it can't claim something happened that didn't.
+  // `untrusted` = this turn read untrusted-external content (a web page, received mail / messages).
+  // When true (trust §3 rule 2) NOTHING auto-applies: agent self-memory + playbook capture/run are
+  // skipped (agent-initiated, the prime injection target) and every user-facing tool write routes to
+  // the approval queue instead of running silently.
+  const applyAgentActions = async (
+    actions: AgentAction[], chatId: string, untrusted: boolean, signal: AbortSignal, setSteps: (steps: TurnStep[]) => void,
+  ): Promise<string[]> => {
+    const outcomes: string[] = [];
+    let steps: TurnStep[] = [];
+    const show = (step: TurnStep) => {
+      steps = steps.some(s => s.id === step.id) ? steps.map(s => (s.id === step.id ? step : s)) : [...steps, step];
+      setSteps(steps);
+    };
+    const newStep = (label: string, rest: Partial<TurnStep> = {}): TurnStep => ({ id: generateId('step'), kind: 'action', label, status: 'done', ...rest });
+
+    // Card actions (event/library/profile) don't execute: they become the app's existing editable
+    // cards under the reply (see renderCardActionBlocks), and the user's click is what saves them.
+    for (const a of actions.filter(isCardAction)) {
+      outcomes.push(`Showed the user a card for "${a.title ?? a.name ?? a.fact ?? a.id ?? a.tool}". Nothing is saved until they confirm it.`);
     }
     // Agent self-edit memory + playbook capture/run are local writes that normally apply with no
     // approval. If the turn ingested untrusted content, skip them entirely — an injected block must not
@@ -350,16 +348,19 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
     const memAndPlaybookOps = actions.filter(x =>
       (x.tool === 'memory' && (x.op === 'save' || x.op === 'update')) ||
       (x.tool === 'playbook' && (x.op === 'capture' || x.op === 'execute')));
-    if (turnIngestedUntrusted && memAndPlaybookOps.length) {
-      showToast('Skipped agent memory/playbook writes — this turn included untrusted web/email content.');
+    if (untrusted && memAndPlaybookOps.length) {
+      show(newStep("Didn't save to memory", { result: 'this reply used outside content' }));
+      outcomes.push('Nothing was saved to memory: this turn read outside content.');
     } else {
       // Agent self-edit memory writes. Only save/update are honored — never delete.
       for (const a of actions.filter(x => x.tool === 'memory' && (x.op === 'save' || x.op === 'update'))) {
         await persistAgentSelfMemory(a);
+        show(newStep('Saved to memory', { detail: String(a.title ?? '') }));
       }
       // Playbook capture — persist the reusable procedure.
       for (const a of actions.filter(x => x.tool === 'playbook' && x.op === 'capture')) {
         await persistPlaybook(a);
+        show(newStep('Saved a playbook', { detail: String(a.title ?? '') }));
       }
       // Playbook run signal — bumps usage; runs NOTHING itself (the steps follow as normal gated actions).
       for (const a of actions.filter(x => x.tool === 'playbook' && x.op === 'execute')) {
@@ -382,61 +383,40 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
     const toolActions = actions.filter(x => x.tool !== 'memory' && x.tool !== 'playbook' && !isCardAction(x));
     // Confirmed actions that actually ran this turn — the raw material an organic skill is distilled from.
     const completedActions: CompletedAction[] = [];
-    for (const a of toolActions.filter(x => !actionNeedsApproval(x, turnIngestedUntrusted))) {
-      // Name the step BEFORE awaiting it — the label is the whole point during the slow part.
-      useAgentActivityStore.getState().advance(activityLabel(String(a.tool ?? ''), String(a.op ?? '')));
+    for (const a of toolActions.filter(x => !actionNeedsApproval(x, untrusted))) {
+      if (signal.aborted) return outcomes;
+      const step = newStep(activityLabel(String(a.tool ?? ''), String(a.op ?? '')), { status: 'running' });
+      show(step);
       try {
-        if (a.tool === 'web' && a.op === 'search') {
-          // Execute web search autonomously and trigger a follow-up turn so the agent can read the results.
-          const { webSearchCapability } = await import('./services/capabilities/builtins/webSearch');
-          const mockCtx: any = { userMsg: { content: String(a.query || '') }, integrations: useSettingsStore.getState().integrations, setStatus: showToast, signal };
-          const res = await webSearchCapability.execute(mockCtx);
-          
-          useChatStore.getState().setMessages((prev: Record<string, any[]>) => ({
-            ...prev,
-            [chatId]: [...(prev[chatId] ?? []), { id: generateId('sys'), role: 'system', content: res.toolData || 'No results found.', isPinned: false, timestamp: Date.now() }]
-          }));
-          
-          // Trigger follow-up turn seamlessly after a short tick to let React render the message
-          setTimeout(() => handleSendMessageRef.current(), 50);
-          showToast(`✓ Searched for: ${a.query}`);
-          completedActions.push({ tool: 'web', intent: `Search for ${a.query}` });
-        } else {
-          const done = await executeAgentAction(a);
-          showToast(`✓ ${done}`);
-          completedActions.push({ tool: String(a.tool ?? ''), intent: describeAction(a) || done });
-        }
+        const done = await executeAgentAction(a);
+        show({ ...step, label: done, status: 'done' });
+        outcomes.push(done);
+        completedActions.push({ tool: String(a.tool ?? ''), intent: describeAction(a) || done });
+      } catch (e: any) {
+        show({ ...step, label: describeAction(a), result: "didn't work", status: 'failed' });
+        outcomes.push(`FAILED: ${describeAction(a)}. ${e?.message ?? e}`);
+        showToast(`Couldn't ${describeAction(a)}: ${e?.message ?? e}`);
       }
-      catch (e) { showToast(`Couldn't ${describeAction(a)}: ${String(e)}`); }
     }
-    const needApproval = toolActions.filter(x => actionNeedsApproval(x, turnIngestedUntrusted));
+    if (signal.aborted) return outcomes;
+    const needApproval = toolActions.filter(x => actionNeedsApproval(x, untrusted));
     if (needApproval.length) {
       // Resolve fuzzy targets (iMessage conversation, mail account) BEFORE the card renders —
       // the user must approve the actual destination, not a guess resolved after the fact.
       const resolved = await Promise.all(needApproval.map(resolveActionTargets));
       setPendingActions(prev => [...prev, ...resolved]);
+      for (const a of resolved) {
+        show(newStep(describeAction(a), { result: 'waiting for your OK' }));
+        outcomes.push(`Waiting for the user to approve: ${describeAction(a)}. It has NOT happened yet.`);
+      }
     }
     // Organic skill learning — a task done as several confirmed actions is worth remembering. Skipped on
     // untrusted turns (an injected page must not plant a skill); the candidate is stored UNVERIFIED and
     // only becomes suggestable when the user trusts it (SEC-PLAYBOOKVERIFY).
-    if (!turnIngestedUntrusted && completedActions.length >= DEFAULT_SKILL_POLICY.minSteps) {
+    if (!untrusted && completedActions.length >= DEFAULT_SKILL_POLICY.minSteps) {
       await captureOrganicSkill(chatId, completedActions);
     }
-
-    // Pin this turn's receipts to the reply that caused them. Toasts were the only signal before,
-    // and they expire in a few seconds — so the record of what Docent actually touched was gone
-    // by the time anyone thought to look. The trail on the message doesn't expire.
-    useAgentActivityStore.getState().end();
-    const turnReceiptIds = receiptsSince(
-      useReceiptStore.getState().receipts.map(r => r.id),
-      receiptMark,
-    );
-    if (turnReceiptIds.length) {
-      useChatStore.getState().setMessages((prev: Record<string, any[]>) => ({
-        ...prev,
-        [chatId]: (prev[chatId] ?? []).map((m: any) => (m.id === botId ? { ...m, receiptIds: turnReceiptIds } : m)),
-      }));
-    }
+    return outcomes;
   };
   const setShowSaveModal = useUIStore.getState().setShowSaveModal;
 
@@ -576,6 +556,7 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
         await useSettingsStore.getState().hydrate();
         await useMemoryStore.getState().hydrate();
         await useTaskStore.getState().hydrate();
+        await useScheduleStore.getState().hydrate();
         await useUIStore.getState().hydrateSavedApps();
         await useBrowserStore.getState().hydrate();
         useSpaceStore.getState().hydrate().catch(() => {});
@@ -734,8 +715,17 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
           } catch (e) { console.warn('[routines] tick skipped:', e); }
           finally { routineTickingRef.current = false; }
         };
+        // Teams the user follows: checked soon after launch, then about once a day (dueFollows decides).
+        // Main window only. Every window runs this boot, and two of them syncing would add games twice.
+        const syncTeams = async (atLaunch: boolean) => {
+          if (isSpotlight || isPopOut) return;
+          try {
+            for (const line of await syncFollowedSchedules(atLaunch)) useUIStore.getState().showToast(line);
+          } catch (e) { console.warn('[schedules] check skipped:', e); }
+        };
         void tickRoutines();
-        routineTimerRef.current = setInterval(tickRoutines, 60_000);
+        void syncTeams(true);
+        routineTimerRef.current = setInterval(() => { void tickRoutines(); void syncTeams(false); }, 60_000);
       }
 
       } catch (err) { console.error('[AgentForge] Boot error:', err); } finally { useUIStore.getState().setIsDbLoaded(true); }
@@ -2309,6 +2299,7 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
     const _canvasContent = useUIStore.getState().canvasContent;
     const _tasks = useTaskStore.getState().tasks;
     const _recurringEvents = useTaskStore.getState().recurringEvents;
+    const _calendarEvents = useTaskStore.getState().calendarEvents;
     const _userProfile = useSettingsStore.getState().userProfile;
     const _userName = useSettingsStore.getState().userName;
 
@@ -2332,7 +2323,10 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
     // reporting, so the controller unwinds anything that IS abortable, and it is cleared on every
     // exit path in the finally below.
     const TURN_TIMEOUT_MS = 300_000;
-    const turnWatchdog = setTimeout(() => {
+    // It restarts whenever the turn gets somewhere (a new round, a lookup reporting progress), since a
+    // turn that looks several things up can honestly take longer than one that is stuck.
+    let turnWatchdog: ReturnType<typeof setTimeout> | undefined;
+    const armWatchdog = () => { clearTimeout(turnWatchdog); turnWatchdog = setTimeout(() => {
       if (!abortControllersRef.current.get(chatId)) return; // already finished
       void invoke('dev_log', { line: `TURN TIMED OUT after ${TURN_TIMEOUT_MS / 1000}s at stage: ${turnStageRef.current}` }).catch(() => {});
       try { _controller.abort(); } catch { /* best effort */ }
@@ -2340,7 +2334,7 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
         const msgs = prev[chatId] ?? [];
         const idx = msgs.findIndex((m: any) => m.isStreaming);
         const text =
-          `### ⚠️ Generation Failed\nStopped after ${Math.round(TURN_TIMEOUT_MS / 60000)} minutes with no reply ` +
+          `### ⚠️ Generation Failed\nStopped after ${Math.round(TURN_TIMEOUT_MS / 60000)} minutes without progress ` +
           `(stalled at: ${turnStageRef.current}). Nothing was lost — try again, or pick a different model.`;
         if (idx === -1) return { ...prev, [chatId]: [...msgs, { id: generateId('err'), role: 'bot', content: text, isPinned: false, timestamp: Date.now() }] };
         const updated = [...msgs];
@@ -2348,14 +2342,14 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
         return { ...prev, [chatId]: updated };
       });
       setChatGenerating(chatId, false);
-    }, TURN_TIMEOUT_MS);
+    }, TURN_TIMEOUT_MS); };
+    armWatchdog();
     markStage('starting');
 
     try {
       markStage('routing');
       const history = [...historyToPass, userMsg];
       const inputLower = userMsg.content.toLowerCase();
-      let toolUsed = null;
       let toolData = "";
       let foundSources: any[] = [];
       // Whether API web search (Brave/Tavily) is actually usable — both require a configured key.
@@ -2381,7 +2375,7 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
 
       await persistGatekeeperMemory(chatId, userMsg, gatekeeperDecision, _activeAssistant);
 
-      const primaryToolRoute = selectPrimaryToolRoute(gatekeeperDecision);
+      const toolRoutes = selectToolRoutes(gatekeeperDecision, userMsg.content);
       if (_forcedTool) useUIStore.getState().setForcedTool(null);
 
       // Resolve the gatekeeper's chosen route to a registered capability, scoped to what's open in
@@ -2429,7 +2423,6 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
       const _agentSpaceIds = _spaces.filter((s: any) => (s.agentIds ?? []).includes(_activeAssistant?.id)).map((s: any) => s.id);
       const _webRecall = renderWebRecall(searchWebHistory(userMsg.content, 5, { spaceIds: _agentSpaceIds }));
 
-      const toolMsgId = generateId('tool');
       const capabilityCtx: CapabilityContext = {
         userMsg,
         chatId,
@@ -2440,54 +2433,63 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
         model: _selectedModel,
         signal: _controller.signal,
         openTabs: _openTabs,
-        setStatus: (label: string) => {
-          useChatStore.getState().setMessages((prev: Record<string, any[]>) => ({ ...prev, [chatId]: (prev[chatId] ?? []).map((m: any) => m.id === toolMsgId ? { ...m, content: `[ ${label} ] ` } : m) }));
-        },
+        setStatus: () => {},
       };
-      const capability = capabilityForRoute(primaryToolRoute, capabilityCtx);
-      toolUsed = capability?.title ?? null;
+      const patchMessage = (id: string, patch: Record<string, unknown>) =>
+        useChatStore.getState().setMessages((prev: Record<string, any[]>) => ({ ...prev, [chatId]: (prev[chatId] ?? []).map((m: any) => m.id === id ? { ...m, ...patch } : m) }));
+      const addBubble = (id: string, fields: Record<string, unknown>) =>
+        useChatStore.getState().setMessages((prev: Record<string, any[]>) => ({ ...prev, [chatId]: [...(prev[chatId] ?? []), { id, role: 'bot', content: '', isPinned: false, isStreaming: true, timestamp: Date.now(), ...fields }] }));
 
       let messagesForLLM = [...history];
 
-      if (capability) {
-        useChatStore.getState().setMessages((prev: Record<string, any[]>) => ({ ...prev, [chatId]: [...(prev[chatId] ?? []), { id: toolMsgId, role: 'bot', content: `[ ⚡ Interfacing with ${toolUsed}... ]`, isToolCall: true, isPinned: false, timestamp: Date.now() }] }));
+      // ── Lookups the request plainly asks for, run before the model starts ─────────────────
+      // Their steps show in the reply's own bubble, which the first agent to answer then takes over.
+      let openingId: string | null = null;
+      let openingSteps: TurnStep[] = [];
+      const ranRoutes: ToolRoute[] = [];
+      for (const route of toolRoutes) {
+        const available = capabilityForRoute(route, capabilityCtx);
+        if (!available) continue;
+        const { running, done } = routeLabel(route, available.title);
+        const step: TurnStep = { id: generateId('step'), kind: 'lookup', label: running, status: 'running' };
+        const show = (next: TurnStep) => {
+          if (_controller.signal.aborted) return;
+          openingSteps = openingSteps.some(s => s.id === next.id) ? openingSteps.map(s => (s.id === next.id ? next : s)) : [...openingSteps, next];
+          if (openingId) patchMessage(openingId, { steps: openingSteps });
+          else addBubble(openingId = generateId('msg'), { steps: openingSteps });
+        };
+        show(step);
+        ranRoutes.push(route);
 
-        // A throwing capability used to take the whole turn down with it, and leave its
-        // "[ ⚡ Interfacing with … ]" bubble behind forever, because that bubble is written
-        // BEFORE execute() and only removed after. What the user saw was the agent announcing a
-        // search, stopping, and never answering — with the announcement still on screen.
-        //
-        // A failed lookup is not a failed turn. The tool bubble is cleared either way, the
-        // failure is handed to the model as context instead of as an exception, and it answers
-        // with what it has while saying the lookup did not work. Abort is the one exception:
-        // the user stopped it on purpose, so it still unwinds.
-        let result: any = null;
-        let toolError: string | null = null;
+        // A failed lookup is not a failed turn. The failure is handed to the model as context
+        // instead of as an exception, and it answers with what it has while saying the lookup did
+        // not work. Abort is the one exception: the user stopped it on purpose, so it still unwinds.
         try {
-          markStage(`searching ${toolUsed}`);
-          result = await capability.execute(capabilityCtx);
+          markStage(running.toLowerCase());
+          armWatchdog();
+          const result = await available.execute({
+            ...capabilityCtx,
+            setStatus: (label: string) => { armWatchdog(); show({ ...step, result: plainStatus(label) }); },
+          });
+          if (_controller.signal.aborted) throw new DOMException('Stopped', 'AbortError');
+          toolData += result.toolData;
+          foundSources = [...foundSources, ...result.sources];
+          const outcome = result.sources.length ? plural(result.sources.length, 'result')
+            : result.status.type === 'replace' ? plainStatus(result.status.content)
+            : isRetrievalRoute(route) ? 'nothing found' : undefined;
+          show({ ...step, label: done, result: outcome, status: 'done' });
         } catch (err: any) {
           if (err?.name === 'AbortError' || _controller.signal.aborted) throw err;
-          toolError = String(err?.message ?? err);
-          void invoke('dev_log', { line: `tool: ${toolUsed} failed — ${toolError}` }).catch(() => {});
-        }
-
-        if (result) {
-          toolData = result.toolData;
-          foundSources = result.sources;
-        } else {
+          const toolError = String(err?.message ?? err);
+          void invoke('dev_log', { line: `tool: ${available.title} failed — ${toolError}` }).catch(() => {});
           // Say so in the prompt. Silently dropping the result makes the model answer from
           // nothing while believing it looked, which is the worst of both.
-          toolData = `\n\n[SYSTEM NOTE: ${toolUsed} lookup FAILED — ${toolError}. You have NO results from it. Say the lookup failed and answer only from what you already have; do not invent findings.]`;
+          toolData += `\n\n[SYSTEM NOTE: ${available.title} lookup FAILED — ${toolError}. You have NO results from it. Say the lookup failed and answer only from what you already have; do not invent findings.]`;
+          show({ ...step, result: "didn't work", status: 'failed' });
         }
+      }
 
-        if (result && result.status.type === 'replace') {
-          const finalContent = result.status.content;
-          useChatStore.getState().setMessages((prev: Record<string, any[]>) => ({ ...prev, [chatId]: prev[chatId].map((m: any) => m.id === toolMsgId ? { ...m, content: `[ ${finalContent} ]` } : m) }));
-        } else {
-          useChatStore.getState().setMessages((prev: Record<string, any[]>) => ({ ...prev, [chatId]: prev[chatId].filter((m: any) => m.id !== toolMsgId) }));
-        }
-
+      if (ranRoutes.length) {
         // ── Evidence check ────────────────────────────────────────────────────────────
         // Retrieval makes a model LESS willing to abstain: adding context raises confidence,
         // so a model handed insufficient context hallucinates more than one handed none.
@@ -2498,7 +2500,7 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
         // the library, and answering it with "nothing in your library covers this" would be
         // both wrong and insulting.
         markStage('evidence check');
-        if (isRetrievalRoute(primaryToolRoute)) {
+        if (ranRoutes.some(isRetrievalRoute)) {
           // Attached docs are live evidence: a screen read, an open page, a dropped file. They are
           // not library retrieval, so blocksFromSources never sees them — which is how the gate
           // came to tell the model "nothing supports an answer" with the user's screen sitting in
@@ -2545,6 +2547,130 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
       const normalizedCurrentChat = normalizeChatRecord(currentChatRecord || {}, _activeFolderId);
       const isChannelChat = normalizedCurrentChat.kind === 'channel';
 
+      // Trust provenance for SEC-AUTOAPPLY: does this turn's prompt carry untrusted-external content
+      // (text an attacker could influence) before the model has written a word?
+      //   • _toolContext from mail/messages — received comms (trustOfToolSource)
+      //   • _webRecall — snippets of previously-viewed web pages recalled for this query
+      //   • a routed lookup that read the web, mail, a connected account or the screen
+      //   • the active web page body (browserContext, direct chats only; added in respond below)
+      // Lookups the model runs itself, and connected accounts read while answering, add to it.
+      // When set: forge:actions route to approval, agent self-memory/playbook writes are skipped,
+      // the turn is NOT auto-captured into durable memory, and the message is stamped untrustedTurn so
+      // the file_op widgets it renders (a SEPARATE auto-apply path) also force-preview workspace writes.
+      // NOTE: ambient open-tab *descriptors*, calendar/notes tool sources, and the memory READ path are
+      // intentionally NOT gated here — systematic per-chunk provenance is deferred to the backend
+      // enforcement layer (rebuilt from the supervisor-kernel design).
+      const readOutside =
+        trustOfToolSource(_toolContext?.source) === 'untrusted-external' ||
+        !!_webRecall ||
+        ranRoutes.some(r => OUTSIDE_ROUTES.has(r));
+
+      /**
+       * One agent's whole turn: think, look things up, act, answer. Every kind of chat goes through
+       * here. Channel chats used to have their own shorter version that never ran an action, and a
+       * main thread is a channel chat. Returns null when the agent passed.
+       */
+      const respond = async (who: any, o: {
+        messages: any[]; persona?: any; pins: string[]; name?: string; browserContext?: any; onText?: (text: string) => void;
+      }): Promise<{ content: string; untrusted: boolean } | null> => {
+        const botId = openingId ?? generateId('msg');
+        const bubble = { sources: foundSources, steps: openingSteps, ...(o.name ? { agentId: who.id, agentName: o.name } : {}) };
+        if (openingId) patchMessage(botId, bubble); else addBubble(botId, bubble);
+        openingId = null;
+
+        // Mark the top of the receipt ledger before anything runs. Every receipt appended past this
+        // point belongs to THIS turn, which is what lets the reply carry its own audit trail instead
+        // of the user having to go dig through the Activity Center to find out what just happened.
+        const receiptMark: string | null = useReceiptStore.getState().receipts[0]?.id ?? null;
+        let streamed = '';
+        // Connected accounts are read once per turn, not once per round.
+        let accounts: Promise<string> | null = null;
+        let readAccounts = false;
+        const accountsOnce: typeof runIntegrationTools = (...args) =>
+          accounts ??= runIntegrationTools(...args).then(text => { readAccounts ||= !!text; return text; });
+
+        let result: TurnResult;
+        try {
+          result = await runAgentTurn({
+            signal: _controller.signal,
+            resultChars: Math.min(6000, Math.max(1500, Math.floor(charBudget(_selectedModel?.contextLimit) * 0.15))),
+            generate: async followUp => {
+              armWatchdog();
+              // The boundary that matters: everything before this is Docent's own work, everything
+              // after is the model. A hang reported at 'sending to model' means the engine; anything
+              // earlier means the request never left the app. Those are different bugs and it took a
+              // day of sampling processes to tell them apart by hand.
+              markStage('sending to model');
+              streamed = '';
+              patchMessage(botId, { content: '' });
+              const reply = await generateTextResponse({
+                messages: o.messages,
+                followUp,
+                modelConfig: _selectedModel,
+                profile: _userProfile,
+                userName: _userName,
+                attachedDocs: userMsg.attachedFiles,
+                agent: o.persona ?? who,
+                tasks: _tasks,
+                recurringEvents: _recurringEvents,
+                calendarEvents: _calendarEvents,
+                mode: isImageRequest ? 'image' : _generationMode,
+                canvasContent: _canvasContent,
+                isDeepThinking: _isDeepThinking,
+                agentPinnedMessages: o.pins,
+                onChunk: (chunk: string) => {
+                  if (_controller.signal.aborted) return;
+                  if (turnStageRef.current !== 'receiving') markStage('receiving');
+                  streamed += chunk;
+                  patchMessage(botId, { content: streamed });
+                  o.onText?.(streamed);
+                },
+                signal: _controller.signal,
+                appSettings: _appSettings,
+                integrations: _integrations,
+                models: _models,
+                runIntegrationTools: accountsOnce,
+                browserContext: o.browserContext,
+                ambientContext: _ambientContext, toolContext: _toolContext, memorySummary: _memorySummary, relevantMemory: _relevantMemory, graphContext: _graphContext, knownProcedures: _knownProcedures, webRecall: _webRecall, voiceProfile: _appSettings?.voiceProfile,
+                goal: _activeSpace?.agentGoals?.[who.id], projectContext: _activeProjectContext,
+              });
+              // The reply comes back without its reasoning; the stream had it.
+              const thought = replyReasoning(streamed)?.text;
+              return thought && !replyReasoning(reply) ? `<think>\n${thought}\n</think>\n\n${reply}` : reply;
+            },
+            lookUp: (a, progress) => {
+              armWatchdog();
+              markStage(lookupLabel(a).running.toLowerCase());
+              return runLookup(a, {
+                ...capabilityCtx, agentId: who.id, assistant: who,
+                setStatus: (label: string) => { armWatchdog(); progress(plainStatus(label)); },
+              });
+            },
+            apply: (actions, untrusted, setSteps) => applyAgentActions(actions, chatId, untrusted || readAccounts, _controller.signal, setSteps),
+            update: ({ text, ...rest }) => patchMessage(botId, { content: text, ...rest }),
+          }, { steps: openingSteps, sources: foundSources, untrusted: readOutside || !!o.browserContext });
+        } finally {
+          // Pin this turn's receipts to the reply that caused them, even if it failed or was stopped
+          // later on. Toasts expire in a few seconds; the trail on the message doesn't.
+          const receiptIds = receiptsSince(useReceiptStore.getState().receipts.map(r => r.id), receiptMark);
+          if (receiptIds.length) patchMessage(botId, { receiptIds });
+        }
+
+        const untrusted = result.untrusted || readAccounts;
+        const { steps, sources, cards } = result;
+        if (result.aborted) {
+          patchMessage(botId, { steps, sources, cards, untrustedTurn: untrusted, isStreaming: false });
+          throw new DOMException('Stopped', 'AbortError');
+        }
+        if (result.content.trim().toUpperCase() === '[PASS]') {
+          useChatStore.getState().setMessages((prev: Record<string, any[]>) => ({ ...prev, [chatId]: (prev[chatId] ?? []).filter((m: any) => m.id !== botId) }));
+          return null;
+        }
+        openingSteps = []; // shown once, on the first reply
+        patchMessage(botId, { content: result.content, steps, sources, cards, untrustedTurn: untrusted, isStreaming: false });
+        return { content: result.content, untrusted };
+      };
+
       if (isChannelChat) {
         // ── Channel routing: scoped/sticky (spec §5). A tagged agent stays the sole responder across
         // follow-ups until the user @s someone else; no tag + active scope → still just the scoped agent(s). ──
@@ -2556,17 +2682,9 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
         const allParticipants = getParticipantAgents(normalizedCurrentChat, _assistants);
         const mentionedIds = extractMentionedAgentIds(userMsg.content, allParticipants);
         const previousResponses: Array<{ agentName: string; content: string }> = [];
+        let channelUntrusted = false;
 
         for (const agent of routedAgents) {
-          const agentBotId = generateId('msg');
-          useChatStore.getState().setMessages((prev: Record<string, any[]>) => ({ ...prev, [chatId]: [...(prev[chatId] ?? []), { id: agentBotId, role: 'bot', content: '', sources: foundSources, agentId: agent.id, agentName: agent.name, isPinned: false, isStreaming: true, timestamp: Date.now() }] }));
-
-          let agentText = '';
-          const agentChunk = (chunk: string) => {
-            agentText += chunk;
-            useChatStore.getState().setMessages((prev: Record<string, any[]>) => ({ ...prev, [chatId]: (prev[chatId] ?? []).map((m: any) => m.id === agentBotId ? { ...m, content: agentText } : m) }));
-          };
-
           // Channel context PREPENDED so it frames the persona, not buried after it.
           const channelAddendum = buildChannelPromptAddendum(normalizedCurrentChat, allParticipants, previousResponses, agent, mentionedIds.has(agent.id) || _isScoped);
           const agentWithChannelContext = {
@@ -2587,43 +2705,13 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
               : m
           );
 
-          const agentResponse = await generateTextResponse({
-            messages: agentMessages,
-            modelConfig: _selectedModel,
-            profile: _userProfile,
-            userName: _userName,
-            attachedDocs: userMsg.attachedFiles,
-            agent: agentWithChannelContext,
-            tasks: _tasks,
-            recurringEvents: _recurringEvents,
-            mode: isImageRequest ? 'image' : _generationMode,
-            canvasContent: _canvasContent,
-            isDeepThinking: _isDeepThinking,
-            agentPinnedMessages: agentPins,
-            onChunk: agentChunk,
-            signal: _controller.signal,
-            appSettings: _appSettings,
-            integrations: _integrations,
-            models: _models,
-            runIntegrationTools,
-            ambientContext: _ambientContext, toolContext: _toolContext, memorySummary: _memorySummary, relevantMemory: _relevantMemory, graphContext: _graphContext, knownProcedures: _knownProcedures, webRecall: _webRecall, voiceProfile: _appSettings?.voiceProfile,
-            goal: _activeSpace?.agentGoals?.[agent.id], projectContext: _activeProjectContext,
-          });
-
-          const isPass = agentResponse.trim().toUpperCase() === '[PASS]';
-          if (isPass) {
-            useChatStore.getState().setMessages((prev: Record<string, any[]>) => ({
-              ...prev,
-              [chatId]: (prev[chatId] ?? []).filter((m: any) => m.id !== agentBotId),
-            }));
-            continue;
-          }
-
-          useChatStore.getState().setMessages((prev: Record<string, any[]>) => ({ ...prev, [chatId]: (prev[chatId] ?? []).map((m: any) => m.id === agentBotId ? { ...m, content: agentResponse, isStreaming: false } : m) }));
-          previousResponses.push({ agentName: agent.name, content: agentResponse });
+          const reply = await respond(agent, { messages: agentMessages, persona: agentWithChannelContext, pins: agentPins, name: agent.name });
+          if (!reply) continue;
+          previousResponses.push({ agentName: agent.name, content: reply.content });
+          channelUntrusted ||= reply.untrusted;
         }
 
-        if (previousResponses.length > 0) {
+        if (previousResponses.length > 0 && !channelUntrusted) {
           const channelAnswer = previousResponses.map((r: any) => `${r.agentName}: ${r.content}`).join('\n\n');
           const channelMemoryAgent = allParticipants.find((a: any) => a.id === normalizedCurrentChat.primaryAgentId) ?? _activeAssistant;
           void persistConversationMemory(chatId, userMsg, channelAnswer, channelMemoryAgent, gatekeeperDecision, 'channel', previousResponses.map((r: any) => r.agentName));
@@ -2632,95 +2720,45 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
         if (previousResponses.length === 0) {
           const primaryAgent = allParticipants.find((a: any) => a.id === normalizedCurrentChat.primaryAgentId) ?? allParticipants[0];
           if (primaryAgent) {
-            const fallbackBotId = generateId('msg');
-            useChatStore.getState().setMessages((prev: Record<string, any[]>) => ({
-              ...prev,
-              [chatId]: [...(prev[chatId] ?? []), { id: fallbackBotId, role: 'bot', content: '', sources: foundSources, agentId: primaryAgent.id, agentName: primaryAgent.name, isPinned: false, isStreaming: true, timestamp: Date.now() }],
-            }));
-            let fallbackText = '';
-            const fallbackChunk = (chunk: string) => {
-              fallbackText += chunk;
-              useChatStore.getState().setMessages((prev: Record<string, any[]>) => ({
-                ...prev,
-                [chatId]: (prev[chatId] ?? []).map((m: any) => m.id === fallbackBotId ? { ...m, content: fallbackText } : m),
-              }));
-            };
             const agentPins = _globalPins.filter((p: any) => p.agentId === primaryAgent.id).map((p: any) => p.content);
             const fallbackWithContext = {
               ...primaryAgent,
               prompt: buildChannelPromptAddendum(normalizedCurrentChat, allParticipants, [], primaryAgent, true) + '\n\n---\n\n' + (primaryAgent.prompt || ''),
             };
-            const fallbackResponse = await generateTextResponse({
-              messages: messagesForLLM,
-              modelConfig: _selectedModel,
-              profile: _userProfile,
-              userName: _userName,
-              attachedDocs: userMsg.attachedFiles,
-              agent: fallbackWithContext,
-              tasks: _tasks,
-              recurringEvents: _recurringEvents,
-              mode: isImageRequest ? 'image' : _generationMode,
-              canvasContent: _canvasContent,
-              isDeepThinking: _isDeepThinking,
-              agentPinnedMessages: agentPins,
-              onChunk: fallbackChunk,
-              signal: _controller.signal,
-              appSettings: _appSettings,
-              integrations: _integrations,
-              models: _models,
-              runIntegrationTools,
-              ambientContext: _ambientContext, toolContext: _toolContext, memorySummary: _memorySummary, relevantMemory: _relevantMemory, graphContext: _graphContext, knownProcedures: _knownProcedures, webRecall: _webRecall, voiceProfile: _appSettings?.voiceProfile,
-              goal: _activeSpace?.agentGoals?.[primaryAgent.id], projectContext: _activeProjectContext,
-            });
-            useChatStore.getState().setMessages((prev: Record<string, any[]>) => ({
-              ...prev,
-              [chatId]: (prev[chatId] ?? []).map((m: any) => m.id === fallbackBotId ? { ...m, content: fallbackResponse, isStreaming: false } : m),
-            }));
+            const reply = await respond(primaryAgent, { messages: messagesForLLM, persona: fallbackWithContext, pins: agentPins, name: primaryAgent.name });
             // Capture the fallback exchange too — otherwise an all-[PASS] channel turn answered only by
             // the fallback agent is never recorded. Scoped/attributed to the agent that actually replied.
-            if (!isImageRequest) void persistConversationMemory(chatId, userMsg, fallbackResponse, primaryAgent, gatekeeperDecision, 'channel');
+            if (reply && !reply.untrusted && !isImageRequest) void persistConversationMemory(chatId, userMsg, reply.content, primaryAgent, gatekeeperDecision, 'channel');
           }
         }
       } else {
-        const botId = generateId('msg');
-        useChatStore.getState().setMessages((prev: Record<string, any[]>) => ({ ...prev, [chatId]: [...(prev[chatId] ?? []), { id: botId, role: 'bot', content: '', sources: foundSources, isPinned: false, isStreaming: true, timestamp: Date.now() }] }));
-
-        let currentText = '';
+        const isCanvasMode = _generationMode === 'code' || _generationMode === 'doc';
         let lastCanvasSync = Date.now();
         // True when THIS generation created the canvas — its finalize writes directly
         // (there is no prior user content to protect behind a draft approval).
         let canvasCreatedThisRun = false;
 
-        const handleChunk = (chunk: string) => {
-            currentText += chunk;
-            useChatStore.getState().setMessages((prev: Record<string, any[]>) => ({ ...prev, [chatId]: (prev[chatId] ?? []).map((m: any) => m.id === botId ? { ...m, content: currentText } : m) }));
-
-            const now = Date.now();
-            if ((_generationMode === 'code' || _generationMode === 'doc') && now - lastCanvasSync > 300) {
-                const contentWithoutThink = currentText.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '');
-                const match = contentWithoutThink.match(/```([a-zA-Z]*)\n([\s\S]*?)($|```)/);
-                if (match) {
-                    const lang = (match[1] || '').toLowerCase();
-                    const code = match[2];
-                    if (lang !== 'task' && lang !== 'todo' && lang !== 'profile' && lang !== 'save' && lang !== 'slack_post' && lang !== 'gmail_draft' && lang !== 'gus_create' && lang !== 'gcal_event') {
-                        const ui = useUIStore.getState();
-                        const existing = ui.canvasContent;
-                        if (existing) {
-                          // DRAFT APPROVAL: never stream over the user's existing document — stage
-                          // the incoming version as a proposal they'll review (accept/reject).
-                          ui.setCanvasProposal(prev => ({
-                            content: code,
-                            prevContent: prev?.prevContent ?? existing.content,
-                            streaming: true,
-                          }));
-                        } else {
-                          canvasCreatedThisRun = true;
-                          ui.setCanvasContent(() => ({ id: generateId('art'), title: `Generated ${_generationMode === 'code' ? 'App' : 'Document'}`, type: _generationMode, language: lang || 'html', content: code, isStandalone: false, history: [{ timestamp: Date.now(), content: code }], historyIndex: 0 }));
-                        }
-                        useUIStore.getState().setCanvasTab('preview'); lastCanvasSync = now;
-                    }
-                }
-            }
+        const syncCanvas = (text: string) => {
+          const now = Date.now();
+          if (!isCanvasMode || now - lastCanvasSync <= 300) return;
+          const block = canvasBlock(text, true);
+          if (!block) return;
+          const { lang, code } = block;
+          const ui = useUIStore.getState();
+          const existing = ui.canvasContent;
+          if (existing) {
+            // DRAFT APPROVAL: never stream over the user's existing document — stage
+            // the incoming version as a proposal they'll review (accept/reject).
+            ui.setCanvasProposal(prev => ({
+              content: code,
+              prevContent: prev?.prevContent ?? existing.content,
+              streaming: true,
+            }));
+          } else {
+            canvasCreatedThisRun = true;
+            ui.setCanvasContent(() => ({ id: generateId('art'), title: `Generated ${_generationMode === 'code' ? 'App' : 'Document'}`, type: _generationMode, language: lang || 'html', content: code, isStandalone: false, history: [{ timestamp: Date.now(), content: code }], historyIndex: 0 }));
+          }
+          useUIStore.getState().setCanvasTab('preview'); lastCanvasSync = now;
         };
 
         const _browserActiveTab = useBrowserStore.getState().activeTab;
@@ -2728,77 +2766,25 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
           ? { pageContent: _browserActiveTab.content, url: _browserActiveTab.url, title: _browserActiveTab.title }
           : undefined;
 
-        // The boundary that matters: everything before this is Docent's own work, everything
-        // after is the model. A hang reported at 'sending to model' means the engine; anything
-        // earlier means the request never left the app. Those are different bugs and it took a
-        // day of sampling processes to tell them apart by hand.
-        markStage('sending to model');
-        const response = await generateTextResponse({
-            messages: messagesForLLM,
-            modelConfig: _selectedModel,
-            profile: _userProfile,
-            userName: _userName,
-            attachedDocs: userMsg.attachedFiles,
-            agent: _activeAssistant,
-            tasks: _tasks,
-            recurringEvents: _recurringEvents,
-            mode: isImageRequest ? 'image' : _generationMode,
-            canvasContent: _canvasContent,
-            isDeepThinking: _isDeepThinking,
-            agentPinnedMessages: _agentPinnedMessagesForPrompt,
-            onChunk: (c: string) => { if (turnStageRef.current !== 'receiving') markStage('receiving'); handleChunk(c); },
-            signal: _controller.signal,
-            appSettings: _appSettings,
-            integrations: _integrations,
-            models: _models,
-            runIntegrationTools,
-            browserContext: _browserContext,
-            ambientContext: _ambientContext, toolContext: _toolContext, memorySummary: _memorySummary, relevantMemory: _relevantMemory, graphContext: _graphContext, knownProcedures: _knownProcedures, webRecall: _webRecall, voiceProfile: _appSettings?.voiceProfile,
-            goal: _activeSpace?.agentGoals?.[_activeAssistant?.id], projectContext: _activeProjectContext,
-        });
+        const reply = await respond(_activeAssistant, { messages: messagesForLLM, pins: _agentPinnedMessagesForPrompt, browserContext: _browserContext, onText: syncCanvas });
+        if (reply && !isImageRequest && !reply.untrusted) void persistConversationMemory(chatId, userMsg, reply.content, _activeAssistant, gatekeeperDecision, 'dm');
 
-        // Trust provenance for SEC-AUTOAPPLY: did THIS turn ingest untrusted-external content (text an
-        // attacker could influence)? Three full-content vectors that get concatenated into the prompt:
-        //   • _browserContext — the active web page body (set only when activeTab.content exists; web is
-        //     untrusted by definition)
-        //   • _toolContext from mail/messages — received comms (trustOfToolSource)
-        //   • _webRecall — snippets of previously-viewed web pages recalled for this query
-        // When present: forge:actions route to approval, agent self-memory/playbook writes are skipped,
-        // the turn is NOT auto-captured into durable memory, and the message is stamped untrustedTurn so
-        // the file_op widgets it renders (a SEPARATE auto-apply path) also force-preview workspace writes.
-        // NOTE: ambient open-tab *descriptors*, calendar/notes tool sources, and the memory READ path are
-        // intentionally NOT gated here — systematic per-chunk provenance is deferred to the backend
-        // enforcement layer (rebuilt from the supervisor-kernel design).
-        const turnIngestedUntrusted =
-          !!_browserContext ||
-          trustOfToolSource(_toolContext?.source) === 'untrusted-external' ||
-          !!_webRecall;
-        useChatStore.getState().setMessages((prev: Record<string, any[]>) => ({ ...prev, [chatId]: (prev[chatId] ?? []).map((m: any) => m.id === botId ? { ...m, content: response, isStreaming: false, untrustedTurn: turnIngestedUntrusted } : m) }));
-        await handleAgentActions(response, chatId, botId, turnIngestedUntrusted, _controller.signal);
-        if (!isImageRequest && !turnIngestedUntrusted) void persistConversationMemory(chatId, userMsg, response, _activeAssistant, gatekeeperDecision, 'dm');
-
-        if (_generationMode === 'code' || _generationMode === 'doc') {
-           const contentWithoutThink = response.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '');
-           const finalMatch = contentWithoutThink.match(/```([a-zA-Z]*)\n([\s\S]*?)```/);
-           if (finalMatch) {
-               const lang = (finalMatch[1] || '').toLowerCase();
-               const code = finalMatch[2];
-               if (lang !== 'task' && lang !== 'todo' && lang !== 'profile' && lang !== 'slack_post' && lang !== 'gmail_draft' && lang !== 'gus_create' && lang !== 'gcal_event') {
-                   const ui = useUIStore.getState();
-                   if (canvasCreatedThisRun) {
-                       // Fresh canvas from this very generation — finalize in place, no review.
-                       ui.setCanvasContent((prev: any) => (prev ? { ...prev, content: code, history: [{ timestamp: Date.now(), content: code }], historyIndex: 0 } : prev));
-                   } else if (ui.canvasProposal) {
-                       // DRAFT APPROVAL: generation finished — finalize the staged proposal and
-                       // hand it to the review bar. The canvas itself hasn't changed one byte.
-                       ui.setCanvasProposal(prev => (prev ? { ...prev, content: code, streaming: false } : prev));
-                   } else if (ui.canvasContent && ui.canvasContent.content !== code) {
-                       // No proposal was staged mid-stream (e.g. the block only parsed at the very
-                       // end) but the canvas pre-existed — still goes through review, not over it.
-                       ui.setCanvasProposal(() => ({ content: code, prevContent: ui.canvasContent.content, streaming: false }));
-                   }
-               }
-           }
+        const block = reply && isCanvasMode ? canvasBlock(reply.content) : null;
+        if (block?.done) {
+          const { code } = block;
+          const ui = useUIStore.getState();
+          if (canvasCreatedThisRun) {
+            // Fresh canvas from this very generation — finalize in place, no review.
+            ui.setCanvasContent((prev: any) => (prev ? { ...prev, content: code, history: [{ timestamp: Date.now(), content: code }], historyIndex: 0 } : prev));
+          } else if (ui.canvasProposal) {
+            // DRAFT APPROVAL: generation finished — finalize the staged proposal and
+            // hand it to the review bar. The canvas itself hasn't changed one byte.
+            ui.setCanvasProposal(prev => (prev ? { ...prev, content: code, streaming: false } : prev));
+          } else if (ui.canvasContent && ui.canvasContent.content !== code) {
+            // No proposal was staged mid-stream (e.g. the block only parsed at the very
+            // end) but the canvas pre-existed — still goes through review, not over it.
+            ui.setCanvasProposal(() => ({ content: code, prevContent: ui.canvasContent.content, streaming: false }));
+          }
         }
       }
 
@@ -2857,6 +2843,16 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
        return () => { unlisten.then(f => f()); };
     }
   }, [isSpotlight]);
+
+  // Each window keeps its own copy of the calendar and followed teams; reload when another one saves.
+  useEffect(() => {
+    const unlisten = listen('calendar-updated', () => {
+      void useTaskStore.getState().reloadCalendarEvents();
+      void useScheduleStore.getState().hydrate();
+    });
+    unlisten.catch(() => {}); // outside the desktop app there are no other windows to hear from
+    return () => { unlisten.then(f => f()).catch(() => {}); };
+  }, []);
 
   // Spotlight window listens to sync events
   useEffect(() => {
@@ -3165,43 +3161,26 @@ const handleSendMessage = async () => {
   const renderMessageWithWidgets = useCallback((msg: any) => {
     const { content: rawText, isStreaming, isToolCall, attachedFiles, sources } = msg;
     if (isToolCall) return <div className="flex items-center gap-2 text-[10px] font-black uppercase tracking-widest text-ink-3 animate-pulse"><Workflow className="w-3.5 h-3.5" /> {rawText}</div>;
-    if (isStreaming && !rawText) return <TypingIndicator inline />;
-    
     const elements = [];
+    if (msg.role === 'bot') elements.push(<StepTimeline key={`steps-${msg.id}`} msg={msg} />);
     if (attachedFiles?.length > 0) elements.push(<div key="files" className="flex flex-wrap gap-2 mb-3">{attachedFiles.map((f: any, i: number) => f.isImage ? <img key={i} src={f.content} alt={f.name} className="h-32 object-cover rounded-xl shadow-sm border border-edge" /> : <div key={i} className="flex items-center gap-2 px-3 py-1.5 bg-on-accent/15 rounded-xl border border-on-accent/30 text-[10px] font-bold text-on-accent shadow-sm"><FileText className="w-3.5 h-3.5" />{f.name}</div>)}</div>);
     if (typeof rawText !== 'string') return elements;
     const openFileInPanel = (path?: string) => { useMemoryStore.getState().setShowMemmoPanel(true); useMemoryStore.getState().setMemmoPanelTab(path?.includes('/library/') ? 'library' : path ? 'notes' : 'pins'); };
-    if (rawText.startsWith('### ⚠️')) return <div className="text-danger font-medium"><FormattedText text={rawText} sources={sources} onViewImage={viewImageInCanvas} onOpenFile={openFileInPanel} /></div>;
+    if (rawText.startsWith('### ⚠️')) return [...elements, <div key="failed" className="text-danger font-medium"><FormattedText text={rawText} sources={sources} onViewImage={viewImageInCanvas} onOpenFile={openFileInPanel} /></div>];
 
-    // --- Deep Thinking Parser ---
+    // Only the words and cards from here on. Reasoning and tool calls are the timeline's (above).
     let displayContent = rawText;
-    let thinkingContent = null;
-    let isThinkingActive = false;
-    const thinkMatch = rawText.match(/<think>([\s\S]*?)(?:<\/think>|$)/i);
-    if (thinkMatch) {
-       thinkingContent = thinkMatch[1].trim();
-       displayContent = rawText.replace(/<think>[\s\S]*?(?:<\/think>|$)/i, '').trim();
-       isThinkingActive = isStreaming && !rawText.includes('</think>');
-
-       // An UNCLOSED <think> makes the pattern above run to the end of the string, so everything
-       // is stripped and displayContent is ''. While the answer is still streaming that is right —
-       // the thinking box is the whole message so far. Once streaming has STOPPED it is a silent
-       // dead end: a box that has finished animating, nothing beneath it, and no error to explain
-       // the emptiness.
-       //
-       // The producer side now closes the tag on every exit path, which should prevent this
-       // reaching us at all. This stays because a turn that renders as literally nothing is the
-       // one outcome the user can neither read nor act on nor report, and it should not depend on
-       // a single upstream guarantee holding forever.
-       if (!displayContent && !isStreaming && thinkingContent) {
-          displayContent = '_(The reply was cut off while the model was still thinking — its reasoning is above. Try again, or start a new chat to free up context.)_';
-       }
-    }
-
-    if (thinkingContent) {
-      elements.push(
-        <ThoughtProcess key={`think-${msg.id}`} content={thinkingContent} isStreaming={isThinkingActive} />
-      );
+    const parts = msg.role === 'bot' ? splitReply(rawText) : [];
+    const unrun = parts.filter(p => p.kind === 'action');
+    // File cards below remember "already ran" by their position in the text, so a reply that has one
+    // must keep every position it had: tool calls are blanked out there instead of removed.
+    const shown = () => /```file_op/.test(rawText)
+      ? unrun.reduce((t: string, p) => t.replace(p.raw, () => '\n'.repeat(p.raw.length)), rawText).replace(/<think>[\s\S]*?(?:<\/think>|$)/i, '')
+      : visibleReply(rawText, isStreaming);
+    if (unrun.length) displayContent = shown();
+    const reasoning = parts.length ? replyReasoning(rawText) : null;
+    if (reasoning) {
+       displayContent = /```file_op/.test(rawText) ? shown().trim() : shown();
     }
 
     // Pre-scan for all profile facts so we can offer "Approve All"
@@ -3466,6 +3445,15 @@ const handleSendMessage = async () => {
       lastIndex = regex.lastIndex;
     }
     if (lastIndex < displayContent.length) elements.push(<FormattedText key="t-end" text={displayContent.slice(lastIndex)} sources={sources} onSaveImage={saveImageToLibrary} onViewImage={viewImageInCanvas} onOpenFile={openFileInPanel} />);
+    // Offers the person acts on, kept off the message text (see MessageCard).
+    msg.cards?.forEach((card: MessageCard, i: number) => {
+      if (card.type === 'schedule') elements.push(<ScheduleCard key={`card-${i}`} team={card.team} />);
+    });
+    // Stopped before it said anything, often in the middle of its reasoning. This doesn't rely on anything
+    // upstream: an empty bubble is the one outcome nobody can read, act on or report.
+    if (msg.role === 'bot' && !isStreaming && !displayContent.trim() && !msg.cards?.length) {
+      elements.push(<p key="empty" className="text-[13px] text-ink-3">{reasoning ? "Stopped while still thinking, before an answer. If you didn't stop it, try again or start a new chat." : 'No reply.'}</p>);
+    }
     
     // --- Render Sources Shelf ---
     if (sources && sources.length > 0 && msg.role === 'bot') {

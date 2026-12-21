@@ -2,6 +2,9 @@ import { useState } from 'react';
 import { Check, Undo2, RotateCcw } from 'lucide-react';
 import { useReceiptStore } from '../../services/receipts';
 
+/** Without its verb, so 'Added to-do “Milk”' and 'Add to-do “Milk”' count as the same thing said twice. */
+const wording = (s: string) => s.replace(/^\S+\s+/, '');
+
 /**
  * What Docent actually did, pinned under the reply that did it.
  *
@@ -44,7 +47,7 @@ export function ActivityTrail({ receiptIds }: { receiptIds: string[] }) {
               </span>
               <span className="min-w-0 flex-1">
                 <span className={`font-medium ${undone ? 'text-ink-3 line-through' : 'text-ink-2'}`}>{r.action}</span>
-                {r.summary && r.summary !== r.action && (
+                {r.summary && wording(r.summary) !== wording(r.action) && (
                   <span className="text-ink-3"> — {r.summary}</span>
                 )}
               </span>

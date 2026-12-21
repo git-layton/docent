@@ -16,7 +16,7 @@ const MONTHS = [
 
 /** Reset store to a clean slate. Individual tests inject what they need. */
 function resetStore() {
-  useTaskStore.setState({ tasks: [], recurringEvents: [] });
+  useTaskStore.setState({ tasks: [], recurringEvents: [], calendarEvents: [] });
 }
 
 /** A noop onToast that satisfies the required prop. */
@@ -63,6 +63,35 @@ describe('CalendarPanel', () => {
     const chip = screen.getByTitle(/Alice Wonderland/);
     expect(chip).toBeInTheDocument();
     expect(chip.textContent).toContain('Alice');
+  });
+
+  it('shows a late-evening event on the day it starts here, with its time', async () => {
+    // 10 PM local. Its stored UTC time is already the next day in the Americas.
+    const start = new Date(2026, 5, 21, 22, 0);
+    useTaskStore.setState({ calendarEvents: [{ id: 'cal-1', title: 'Late game', start: start.toISOString(), end: new Date(2026, 5, 22, 0, 30).toISOString(), allDay: false }] });
+
+    render(<CalendarPanel onToast={noopToast} />);
+    await act(async () => { await Promise.resolve(); });
+
+    expect(screen.getByLabelText(`${MONTHS[5]} 21, 2026`)).toHaveTextContent(/10:00.*Late game/);
+    expect(screen.getAllByText(/Late game/)).toHaveLength(1);
+  });
+
+  it('lists the day\'s events with their details, and deletes one with undo', async () => {
+    const onToast = vi.fn();
+    const event = { id: 'cal-1', title: 'Late game', start: '2026-06-21', end: '2026-06-21', allDay: true, notes: 'Channels: DAZN IND' };
+    useTaskStore.setState({ calendarEvents: [event] });
+    render(<CalendarPanel onToast={onToast} />);
+    await act(async () => { await Promise.resolve(); });
+
+    fireEvent.click(screen.getByLabelText(`${MONTHS[5]} 21, 2026`));
+    expect(screen.getByText('Channels: DAZN IND')).toBeInTheDocument();
+    await act(async () => { fireEvent.click(screen.getByLabelText('Delete Late game')); });
+    await vi.waitFor(() => expect(useTaskStore.getState().calendarEvents).toEqual([]));
+
+    await vi.waitFor(() => expect(onToast).toHaveBeenCalled());
+    await act(async () => { onToast.mock.calls[0][1].onClick(); });
+    await vi.waitFor(() => expect(useTaskStore.getState().calendarEvents).toEqual([event]));
   });
 
   it('renders a task on its dueDate cell', () => {

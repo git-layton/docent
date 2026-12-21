@@ -5,6 +5,8 @@ import { renderVoiceBlock } from './voice';
 import { logInfo } from '../lib/log';
 import { selectRecencyWindow, RECENCY_CHARS } from './historySelection';
 import { recallOlderMessages, formatRecalled, RECALL_CHARS } from './historyRecall';
+import { visibleReply } from './replyParts';
+import { eventMs, eventWhenLabel, MONTH_NAMES } from '../lib/dates';
 
 // Token context windows used to auto-detect a limit from a model id (substring match, first hit
 // wins — keep specific keys ABOVE their generic prefixes). Fallback only: an explicit
@@ -443,7 +445,7 @@ export const getSystemPromptBreakdown = (params: {
   return { systemChars, pinsChars, docsChars, browserChars, total: systemChars + pinsChars + docsChars + browserChars };
 };
 
-export const buildSystemPrompt = ({ agent, profile, userName, tasks, recurringEvents, canvasContent, contextLimit, mode, appSettings, browserContext, ambientContext, toolContext, memorySummary, relevantMemory, graphContext, knownProcedures, webRecall, goal, projectContext, voiceProfile }: any) => {
+export const buildSystemPrompt = ({ agent, profile, userName, tasks, recurringEvents, canvasContent, contextLimit, mode, appSettings, browserContext, ambientContext, toolContext, memorySummary, relevantMemory, graphContext, knownProcedures, webRecall, goal, projectContext, voiceProfile, calendarEvents }: any) => {
   const _userName = userName || appSettings?.userName || '';
 
   // ── Section budgets ────────────────────────────────────────────────────────────────────
@@ -506,7 +508,7 @@ export const buildSystemPrompt = ({ agent, profile, userName, tasks, recurringEv
   // Minute granularity, not seconds: nothing here needs second precision, and seconds alone would
   // defeat the fix again by changing the tail on every keystroke-to-send.
   const timeStr = now.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
-  let prompt = (agent.prompt ?? '') + driveBlock + `\n\n[SYSTEM CONTEXT]${_userName ? `\nThe user's name is ${_userName}. Address them by name naturally.` : ''}\n\n[PROACTIVE RESEARCH]\nCRITICAL INSTRUCTION: DO NOT use the web search tool unless the user EXPLICITLY asks you to search the web, or if it is strictly necessary to retrieve real-time facts you cannot answer. NEVER search the web for general knowledge or coding questions. You must prioritize using your local knowledge or internal reasoning first.\nWhen answering using provided context (memory, web recall, or knowledge base), you MUST cite your sources inline using bracketed numbers (e.g. [1], [2]). ONLY pull in and cite context that is strictly necessary to answer the user's specific question. Ignore irrelevant context.\n`;
+  let prompt = (agent.prompt ?? '') + driveBlock + `\n\n[SYSTEM CONTEXT]${_userName ? `\nThe user's name is ${_userName}. Address them by name naturally.` : ''}\n\n[LOOKING THINGS UP]\nWhen the answer depends on something current or specific that isn't in this prompt (schedules, scores, prices, news, weather, releases, opening hours, the latest on a person or company), look it up yourself with an action from [ACTIONS], without being asked and without offering to. Don't send the user to a website for something you can look up. Do NOT look up general knowledge, coding questions, or anything already in this prompt.\nWhen answering using provided context (memory, web recall, or knowledge base), you MUST cite your sources inline using bracketed numbers (e.g. [1], [2]). ONLY pull in and cite context that is strictly necessary to answer the user's specific question. Ignore irrelevant context.\n`;
   if (agent.role) prompt += `[YOUR ROLE]\nIn this workspace you are acting as the "${agent.role}". Lean into that specialty when deciding what to contribute.\n\n`;
   if (goal) prompt += `[YOUR STANDING GOAL IN THIS SPACE]\n${goal}\nKeep steering toward this across the conversation.\n\n`;
 
@@ -583,9 +585,19 @@ export const buildSystemPrompt = ({ agent, profile, userName, tasks, recurringEv
     prompt += `[PENDING TASKS]\n${pending.map((t: any) => `- [id: ${t.id}] ${t.title} (Due: ${t.dueDate ?? 'No Date'}${t.endDate && t.endDate > t.dueDate ? ` → ${t.endDate}` : ''})`).join('\n')}\n\n`;
   }
 
-  if (recurringEvents && recurringEvents.length > 0) {
-    const MONTH_ABBR = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-    prompt += `[SAVED EVENTS]\nRecurring/calendar events the user has saved (reference the id to move or delete one):\n${recurringEvents.slice(0, MAX_LISTED).map((e: any) => `- [id: ${e.id}] ${e.name} (${e.type}, ${MONTH_ABBR[(e.month ?? 1) - 1]} ${e.day}${e.year ? `, ${e.year}` : ''})`).join('\n')}\n\n`;
+  // Only the next few one-time events: a followed team adds dozens, and every one listed here is
+  // paid for again on every message.
+  const MAX_UPCOMING = 10;
+  const upcoming = (calendarEvents ?? [])
+    .filter((e: any) => eventMs(e.end) >= Date.now())
+    .sort((x: any, y: any) => eventMs(x.start) - eventMs(y.start));
+  const eventLines = [
+    ...(recurringEvents ?? []).slice(0, MAX_LISTED).map((e: any) => `- [id: ${e.id}] ${e.name} (${e.type}, ${MONTH_NAMES[(e.month ?? 1) - 1]} ${e.day}${e.year ? `, ${e.year}` : ''})`),
+    ...upcoming.slice(0, MAX_UPCOMING).map((e: any) => `- [id: ${e.id}] ${e.title} (${eventWhenLabel(e)})`),
+    ...(upcoming.length > MAX_UPCOMING ? [`- …and ${upcoming.length - MAX_UPCOMING} later events not listed here`] : []),
+  ];
+  if (eventLines.length) {
+    prompt += `[SAVED EVENTS]\nRecurring/calendar events the user has saved (reference the id to move or delete one):\n${eventLines.join('\n')}\n\n`;
   }
 
 
@@ -613,26 +625,39 @@ export const buildSystemPrompt = ({ agent, profile, userName, tasks, recurringEv
     }
   }
 
-  // Acting on tools — the agent can emit a fenced forge:action block to act through the user's tools.
-  prompt += `[ACTING ON THE USER'S TOOLS]\n` +
-    `When the user clearly wants you to DO something to their tools (not just discuss it), emit a fenced \`\`\`forge:action\`\`\` block containing JSON — a single object or an array. Supported:\n` +
+  // Everything the agent can do, in one format. There used to be four overlapping ones (this block, plus
+  // separate ```event / ```task / ```save / ```profile instructions), and models mixed them into blocks
+  // nothing could read. The old formats still parse (see modelBlocks), they just aren't taught.
+  const canUpdateProfile = agent.awareOfProfile && profile && appSettings?.allowProfileUpdates !== false;
+  prompt += `[ACTIONS]\n` +
+    `To do something, write a \`\`\`forge:action\`\`\` block containing JSON: one object, or an array of them. Use no other format for these. Keep one short sentence alongside it. Use an action when the user's intent is clear, and don't ask permission in prose: the app asks when it needs to.\n` +
+    `The app shows the user what was done. NEVER say something was added, saved, sent or scheduled unless a result in this conversation says it was.\n\n` +
+    `Look something up. The results come back to you before you answer:\n` +
+    `- {"tool":"web","op":"search","query":"…"}\n` +
+    `- {"tool":"schedule","op":"find","team":"Indiana Pacers","league":"NBA"}  // a sports team's real upcoming games, with times and channels\n` +
+    `- {"tool":"schedule","op":"follow","team":"Indiana Pacers","league":"NBA"}  // the user wants a team's games on their calendar: shows them every game with one Add button, and can keep future games current\n` +
+    `Use these for a team's games. NEVER write game dates from memory, and never add a team's games one by one.\n\n` +
+    `Shown to the user as a card they can edit and confirm:\n` +
+    `- {"tool":"event","op":"create","type":"date","title":"…","dueDate":"YYYY-MM-DD","time":"HH:MM"?,"endTime":"HH:MM"?,"endDate":"YYYY-MM-DD"?,"details":"…"?}  // a one-time event; 24-hour times; endDate only if it spans several days\n` +
+    `- {"tool":"event","op":"create","type":"birthday"|"anniversary"|"custom","name":"Full Name","month":1-12,"day":1-31,"year":1990?}  // repeats every year\n` +
+    `- {"tool":"event","op":"update","id":"…","dueDate":"YYYY-MM-DD"?,"time":"HH:MM"?,"title":"…"?,"details":"…"?}  // yearly ones take month, day and name\n` +
+    `- {"tool":"event","op":"delete","id":"…"}\n` +
+    `- {"tool":"library","op":"save","title":"…","content":"…"}  // when asked to save something, or for work the user says matters\n` +
+    (canUpdateProfile ? `- {"tool":"profile","op":"update","fact":"…"}  // the user reveals a lasting preference or fact about themselves\n` : '') +
+    `\nDone right away:\n` +
+    `- {"tool":"task","op":"create","title":"…","dueDate":"YYYY-MM-DD"?,"details":"…"?,"location":"…"?}  // only when asked for a reminder or to-do\n` +
+    `- {"tool":"task","op":"complete","id":"…"}\n` +
     `- {"tool":"note","op":"create","title":"…","body":"…"}\n` +
     `- {"tool":"note","op":"update","id":"…","body":"…"}\n` +
-    `- {"tool":"task","op":"create","title":"…","dueDate":"YYYY-MM-DD"?}\n` +
-    `- {"tool":"task","op":"complete","id":"…"}\n` +
+    `- {"tool":"memory","op":"save","title":"…","content":"…"}  // something durable YOU noticed and will need in later conversations; private to you, and repeating it just updates it\n` +
+    `- {"tool":"playbook","op":"capture","title":"…","intent":"…","steps":[{"intent":"step 1"},{"intent":"step 2"}]}  // when asked to save a repeatable procedure\n` +
+    `- {"tool":"music","op":"play"|"pause"}, {"tool":"music","op":"create_playlist","name":"…"}, {"tool":"music","op":"add_track","trackName":"…","playlistName":"…"}\n\n` +
+    `The app asks the user to approve first:\n` +
     `- {"tool":"message","op":"send","to":"conversation or contact name","text":"…"}\n` +
     `- {"tool":"mail","op":"send","to":["addr"],"subject":"…","body":"…"}\n` +
-    `- {"tool":"memory","op":"save","title":"…","content":"a durable fact, preference, or decision worth remembering across future conversations"}\n` +
-    `- {"tool":"playbook","op":"capture","title":"…","intent":"the kind of task this is for","steps":[{"intent":"step 1","toolHint":"optional tool"},{"intent":"step 2"}]}  // when the user asks to save a repeatable, multi-step procedure (≥2 steps)\n` +
-    `- {"tool":"note","op":"delete","id":"…"}\n` +
-    `- {"tool":"task","op":"delete","id":"…"}\n` +
-    `- {"tool":"music","op":"play"}  // resumes playback in Apple Music\n` +
-    `- {"tool":"music","op":"pause"}  // pauses playback in Apple Music\n` +
-    `- {"tool":"music","op":"create_playlist","name":"…"}\n` +
-    `- {"tool":"music","op":"add_track","trackName":"…","playlistName":"…"}\n` +
-    `- {"tool":"desktop","op":"click","targetLabel":"text on screen to click"}\n` +
-    `- {"tool":"web","op":"search","query":"…"}\n` +
-    `Creating a note/to-do/event applies automatically. Web searches run automatically and feed results into the next turn. Sending a message/email, clicking the desktop, or deleting anything asks the user to approve first — so just emit the action; don't ask permission in prose. Use memory.save when YOU notice something durable worth carrying forward (it's written to your own private memory, not shown as a message, and you'll see it again automatically) — restating the same thing just updates it, so don't worry about duplicates. Keep a short natural sentence alongside the block. Only emit an action when the intent is clear.\n\n`;
+    `- {"tool":"note"|"task","op":"delete","id":"…"}\n` +
+    `- {"tool":"desktop","op":"click","targetLabel":"text on screen to click"}\n\n` +
+    `A ? marks an optional field: leave it out, and don't write the ?. Every id must be one shown in this prompt.\n\n`;
 
   // Tier 2 — relevant memory retrieved for THIS message (semantic, gated by relevance). Placed near
   // the end so it sits close to the user's turn (mitigates "lost in the middle").
@@ -677,8 +702,6 @@ export const buildSystemPrompt = ({ agent, profile, userName, tasks, recurringEv
   }
 
 
-  prompt += `\n[TASK GENERATION]\nONLY if the user explicitly asks to set a reminder or create a task, output a \`\`\`task codeblock with JSON: {"title": "...", "dueDate": "YYYY-MM-DD", "location": "...", "details": "..."}.\n`;
-
   if (mode === 'code') {
     prompt += `\n[MODE: CODE CANVAS]\nOutput the application inside a SINGLE \`\`\`html codeblock. The codeblock MUST contain a complete, valid HTML document with embedded CSS (<style>) and JavaScript (<script>). Do NOT output separate CSS/JS blocks. It must be fully functional and ready to render in an iframe. You are an expert web developer. Ensure the UI is modern, visually appealing (using Tailwind CSS classes natively), responsive, and interactive. Make sure to implement all requested features cleanly and effectively. If deep thinking is enabled, output your <think> block first, then immediately follow it with the \`\`\`html code block. NEVER output markdown or conversational text outside of the code block.`;
   } else if (mode === 'doc') {
@@ -687,8 +710,8 @@ export const buildSystemPrompt = ({ agent, profile, userName, tasks, recurringEv
     prompt += `\n[MODE: IMAGE]\nThe user is requesting an image. If you are an image generation model, process this normally. If you are a text model, generate a highly descriptive prompt for an image generator based on the user's request.`;
   }
 
-  if (agent.awareOfProfile && profile && appSettings?.allowProfileUpdates !== false) {
-    prompt += `\n\n[USER PROFILE]\n${String(profile).slice(0, cap(3000))}\n\n[PROFILE UPDATE COMMAND]\nIf the user reveals a new permanent preference or fact about themselves during the chat, propose a profile update using this EXACT format on a new line:\n\`\`\`profile\n{"fact": "The specific fact to remember"}\n\`\`\``;
+  if (canUpdateProfile) {
+    prompt += `\n\n[USER PROFILE]\n${String(profile).slice(0, cap(3000))}`;
   }
 
   prompt += `\n[GREETINGS]\nIf the user opens with a bare greeting or small talk ("hey", "hi", "good morning"), do NOT reply with filler like "What's cooking?" or "What's new?". Instead: greet them by name in one short line, then give a brief concrete status drawn from [PENDING TASKS] and [SAVED EVENTS] above if present (counts, what's due today or soon), and offer 2-3 specific next actions as a short list. If no context blocks are present, ask one focused question about what they want to work on. Keep the whole reply under 80 words.\n`;
@@ -699,8 +722,6 @@ export const buildSystemPrompt = ({ agent, profile, userName, tasks, recurringEv
     const perDoc = Math.max(400, Math.floor(cap(6000) / agent.trainingDocs.length));
     prompt += `\n\n${agent.trainingDocs.map((d: any) => `[KNOWLEDGE BASE: ${d.name}]\n${String(d.content ?? '').slice(0, perDoc)}`).join('\n\n')}`;
   }
-  prompt += `\n[LIBRARY SAVE]\nTo save content to the user's Library, output a \`\`\`save codeblock with JSON: {"title": "...", "content": "..."}. Use this when the user asks you to "save this", "take a note", "add to my library", or when you generate a highly valuable artifact (code, plan, document) that the user says is important or will need later. If the user says something like "this is exactly what I needed" about a long response, naturally suggest they bookmark it using the 🔖 icon.\n`;
-  prompt += `\n[CALENDAR EVENTS]\nWhen the user mentions a birthday, anniversary, or any recurring annual event, output a \`\`\`event codeblock with JSON: {"type": "birthday"|"anniversary"|"custom", "name": "Full Name", "month": <1-12>, "day": <1-31>, "year": <optional birth year>}. When the user mentions a one-time appointment, deadline, or dated event, output a \`\`\`event codeblock with JSON: {"type": "date", "title": "...", "dueDate": "YYYY-MM-DD", "endDate": "<optional YYYY-MM-DD — include ONLY for multi-day events that span more than one day, e.g. a 3-day trip or conference>", "details": "<optional>"}. The user can edit any field before saving, so always output the block immediately without asking for confirmation first.\nTo MOVE/RESCHEDULE or EDIT a saved item, output a \`\`\`event_update codeblock with JSON: {"id": "<the [id: …] from PENDING TASKS or SAVED EVENTS>", "dueDate": "<new YYYY-MM-DD>", "endDate": "<optional new end>", "title": "<optional new title>", "details": "<optional>"}. For a saved recurring event you may instead pass {"id": "…", "month": <1-12>, "day": <1-31>, "name": "<optional>"}. To DELETE/REMOVE a saved item, output a \`\`\`event_delete codeblock with JSON: {"id": "<the [id: …]>"}. Always include the exact id shown in context; the user confirms before anything changes.\n`;
   if (activeTools.includes('slack')) {
     prompt += `\n[SLACK ACTION]\nWhen the user asks you to post, send, or share something to Slack, output a \`\`\`slack_post codeblock with JSON: {"channel": "channel-name", "text": "message text"}. Always confirm the channel and message text before posting.\n`;
   }
@@ -761,7 +782,9 @@ async function devLog(line: string): Promise<void> {
   } catch { /* not in Tauri, or the command is unavailable — never break a send to log */ }
 }
 
-export const generateTextResponse = async ({ messages, modelConfig, profile, userName, attachedDocs, agent, tasks, recurringEvents, mode, canvasContent, isDeepThinking, agentPinnedMessages, onChunk, signal, appSettings, integrations, models, runIntegrationTools, browserContext, ambientContext, toolContext, memorySummary, relevantMemory, graphContext, knownProcedures, webRecall, goal, projectContext, voiceProfile }: any) => {
+const describedImages = new WeakMap<object, string>();
+
+export const generateTextResponse = async ({ messages, modelConfig, profile, userName, attachedDocs, agent, tasks, recurringEvents, mode, canvasContent, isDeepThinking, agentPinnedMessages, onChunk, signal, appSettings, integrations, models, runIntegrationTools, browserContext, ambientContext, toolContext, memorySummary, relevantMemory, graphContext, knownProcedures, webRecall, goal, projectContext, voiceProfile, calendarEvents, followUp = [] }: any) => {
   if (!modelConfig) throw new Error('No model configured.');
   const { provider, endpoint, modelId, contextLimit, apiKey } = modelConfig;
 
@@ -871,7 +894,7 @@ export const generateTextResponse = async ({ messages, modelConfig, profile, use
     ? await runIntegrationTools(agent, lastUserMessage, integrations).catch(() => '')
     : '';
 
-  const systemPrompt = buildSystemPrompt({ agent, profile, userName, tasks, recurringEvents, canvasContent, contextLimit, mode, isDeepThinking, agentPinnedMessages, appSettings, browserContext, ambientContext, toolContext, memorySummary, relevantMemory, graphContext, knownProcedures, webRecall, goal, projectContext, voiceProfile })
+  const systemPrompt = buildSystemPrompt({ agent, profile, userName, tasks, recurringEvents, canvasContent, contextLimit, mode, isDeepThinking, agentPinnedMessages, appSettings, browserContext, ambientContext, toolContext, memorySummary, relevantMemory, graphContext, knownProcedures, webRecall, goal, projectContext, voiceProfile, calendarEvents })
     + (integrationContext ? `\n\n${integrationContext}` : '');
   const textDocs = (attachedDocs ?? []).filter((d: any) => !d.isImage);
   const imageDocs = (attachedDocs ?? []).filter((d: any) => d.isImage);
@@ -886,7 +909,12 @@ export const generateTextResponse = async ({ messages, modelConfig, profile, use
       throw new Error("This model can't read images. Turn on Image Understanding in Settings (Gemini's free tier works), or pick a vision model.");
     }
     for (const doc of imageDocs) {
-      const desc = await describeImage(doc.content, doc.type || 'image/png', route, signal);
+      // A turn can call the model several times; the picture only needs reading once.
+      let desc = describedImages.get(doc);
+      if (desc === undefined) {
+        desc = await describeImage(doc.content, doc.type || 'image/png', route, signal);
+        describedImages.set(doc, desc);
+      }
       textDocs.push({ name: `${doc.name} — read by ${route.provider}`, content: desc, isImage: false });
     }
   }
@@ -906,11 +934,27 @@ export const generateTextResponse = async ({ messages, modelConfig, profile, use
     throw new Error(culprit);
   }
 
-  const historyBudget = Math.max(1000, limit - contextUsed);
+  // `followUp` is this turn's own back-and-forth: what the model asked to look up and what came back.
+  // It is kept apart from `messages` so it can't push the user's question out of the recency window,
+  // and so tool results are never mistaken for the last thing the user said (that text drives recall,
+  // image mode and integrations). If it doesn't fit, the oldest results give way first.
+  let overflow = followUp.reduce((n: number, m: any) => n + m.content.length, 0) - Math.max(1000, limit - contextUsed - 1000);
+  const turnMessages = followUp.map((m: any) => {
+    const cut = Math.max(0, Math.min(overflow, m.content.length - 400));
+    overflow -= cut;
+    return cut ? { ...m, content: `${m.content.slice(0, m.content.length - cut)}\n…(cut short to fit)` } : m;
+  });
+  const turnChars = turnMessages.reduce((n: number, m: any) => n + m.content.length, 0);
+
+  const historyBudget = Math.max(1000, limit - contextUsed - turnChars);
   // Drop error/stopped bubbles BEFORE trimming: they are app chrome, not conversation, and
   // feeding them back makes the model reason from failures that never happened. Filtering here
   // rather than at each call site means chat, spotlight and routines all get it.
-  const conversational = (messages ?? []).filter(isConversationalMessage);
+  // Reasoning and tool calls left in older replies go too: a call the app never ran reads back as
+  // something that was done.
+  const conversational = (messages ?? [])
+    .map((m: any) => (m.role === 'bot' ? { ...m, content: visibleReply(m.content) } : m))
+    .filter(isConversationalMessage);
 
   // ── How much history to send ────────────────────────────────────────────────────────────────
   // `historyBudget` is RESIDUAL — whatever the system prompt and attachments left over. Filling
@@ -924,7 +968,7 @@ export const generateTextResponse = async ({ messages, modelConfig, profile, use
   // `contextUsed > limit` guard above stays exactly as true as it was.
   const recencyChars = Math.min(RECENCY_CHARS, historyBudget);
   const { kept, older } = selectRecencyWindow(conversational, recencyChars);
-  const safeMessages = kept;
+  const safeMessages = [...kept, ...turnMessages];
 
   // Recall is additive and best-effort: it reaches further back when it can, and when it cannot —
   // embedder still warming, no Tauri, nothing scoring above the cutoff — the turn proceeds on the

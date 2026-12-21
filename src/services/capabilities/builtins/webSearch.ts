@@ -133,9 +133,13 @@ export const webSearchCapability: Capability = {
     // Runtime fallback: the API path (Tavily/Brave/Wikipedia) returned nothing or errored. Rather than
     // dead-end a web query, drive the KEYLESS in-app browser search instead — no API key required, which
     // matches the gatekeeper routing (no key → 'browser') and keeps "search the web" working out of the box.
-    if (foundSources.length === 0) {
+    // Wikipedia on its own doesn't count: it answers almost any query with two loosely related articles,
+    // so with no key a search for tonight's score ended there and never reached the web at all.
+    const wiki = foundSources.filter((s: any) => String(s.url).startsWith('https://en.wikipedia.org/'));
+    if (wiki.length === foundSources.length) {
         ctx.setStatus('🔍 No direct results — searching the web…');
-        return await browseCapability.execute(ctx);
+        const browsed = await browseCapability.execute(ctx);
+        return { ...browsed, toolData: toolData + browsed.toolData, sources: [...browsed.sources, ...wiki] };
     }
 
     const summary = searchResultCount > 0

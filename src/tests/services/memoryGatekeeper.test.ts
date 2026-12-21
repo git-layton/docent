@@ -6,8 +6,7 @@ import {
   shouldPersistGatekeeperDecision,
   extractMemoryCandidateText,
   validateMemoryGatekeeperDecision,
-  type MemoryGatekeeperDecision,
-} from '../../services/memoryGatekeeper'
+  type MemoryGatekeeperDecision, selectToolRoutes } from '../../services/memoryGatekeeper'
 
 // ---------------------------------------------------------------------------
 // helpers
@@ -797,5 +796,26 @@ describe('evaluateMemoryGate — follow-up route inheritance', () => {
   it('is a no-op when there was no previous route', () => {
     const d = evaluateMemoryGate({ text: 'try again', enabledTools: tools })
     expect(d.toolRoutes).not.toContain('web_search')
+  })
+})
+
+describe('selectToolRoutes — an explicit web request reaches the web', () => {
+  const routes = (text: string, over: object = {}) =>
+    selectToolRoutes(evaluateMemoryGate({ text, enabledTools: { web_search: true, local_workspace: true }, webSearchUsable: false, ...over } as any), text)
+
+  it('checks the notes and then the web when asked to search', () => {
+    // Used to stop after the notes, so "search for X" never searched for X.
+    expect(routes('search for the full Pacers schedule')).toEqual(['memory_search', 'browser'])
+    expect(routes('search for the full Pacers schedule', { webSearchUsable: true })).toEqual(['memory_search', 'web_search'])
+  })
+
+  it('stays in the notes when the notes were what they asked about', () => {
+    expect(routes('search for my notes on the Pacers')).toEqual(['memory_search'])
+    expect(routes('what did we decide about the web page?')).toEqual(['memory_search'])
+  })
+
+  it('runs only what was forced, and nothing when nothing matches', () => {
+    expect(routes('search for the Pacers', { forcedTool: 'workspace' })).toEqual(['memory_search'])
+    expect(routes('tell me a joke')).toEqual([])
   })
 })

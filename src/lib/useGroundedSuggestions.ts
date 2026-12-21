@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { CheckSquare, FileText, Mail, Cake } from 'lucide-react';
 import { useTaskStore, taskCoversDate } from '../store/useTaskStore';
+import { eventDays } from './dates';
 import { useUIStore } from '../store/useUIStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 
@@ -29,6 +30,7 @@ export function useGroundedSuggestions(): {
 } {
   const tasks = useTaskStore((s) => s.tasks);
   const recurringEvents = useTaskStore((s) => s.recurringEvents);
+  const calendarEvents = useTaskStore((s) => s.calendarEvents);
   const savedApps = useUIStore((s) => s.savedApps);
   const integrations = useSettingsStore((s) => s.integrations);
 
@@ -59,14 +61,17 @@ export function useGroundedSuggestions(): {
       });
     }
 
-    const todaysEvents = (recurringEvents ?? []).filter(
-      (e: any) => e.month === now.getMonth() + 1 && e.day === now.getDate(),
-    );
+    const todaysEvents = [
+      ...(calendarEvents ?? []).filter((e) => eventDays(e).includes(iso)).map((e) => e.title),
+      ...(recurringEvents ?? [])
+        .filter((e: any) => e.month === now.getMonth() + 1 && e.day === now.getDate())
+        .map((e: any) => e.name),
+    ];
     if (todaysEvents.length > 0) {
       items.push({
         id: 'events',
         icon: Cake,
-        text: `Today: ${todaysEvents.map((e: any) => e.name).join(', ')}`,
+        text: `Today: ${todaysEvents.join(', ')}`,
       });
     }
 
@@ -94,5 +99,5 @@ export function useGroundedSuggestions(): {
     }
 
     return { statusItems: items, chips };
-  }, [tasks, recurringEvents, savedApps, integrations]);
+  }, [tasks, recurringEvents, calendarEvents, savedApps, integrations]);
 }

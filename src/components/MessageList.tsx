@@ -5,14 +5,17 @@ import {
 } from 'lucide-react';
 import { AgentIcon } from './ui/AgentIcon';
 import { TypingIndicator } from './ui/TypingIndicator';
-import { ActionBubble } from './ui/ActionBubble';
+import { MindReadingIndicator } from './ui/MindReadingIndicator';
 import { ActivityTrail } from './ui/ActivityTrail';
-import { useAgentActivityStore } from '../store/useAgentActivityStore';
 import { useChatStore } from '../store/useChatStore';
 import { useMemoryStore } from '../store/useMemoryStore';
 import { useTaskStore } from '../store/useTaskStore';
 import { useUIStore } from '../store/useUIStore';
 import { useGroundedSuggestions } from '../lib/useGroundedSuggestions';
+import { plainReply } from '../services/replyParts';
+
+/** What a message says, without the reasoning and tool calls a reply can carry. */
+const words = (msg: any): string => (msg.role === 'bot' ? plainReply(msg.content) : msg.content);
 
 interface MessageListProps {
   activeMessages: any[];
@@ -55,7 +58,6 @@ export function MessageList({
   onSendPrompt,
   hideEmptyState,
 }: MessageListProps) {
-  const turnStage = useChatStore(st => st.turnStage);
   // Chips appear only at the very start of a conversation (greeting + reply),
   // once the agent has finished its opening message.
   const groundedChips = useGroundedSuggestions().chips;
@@ -68,8 +70,6 @@ export function MessageList({
     activeMessages.length <= 2 &&
     lastMsg?.role === 'bot' &&
     !lastMsg?.isStreaming;
-  // Subscribed rather than read once: steps arrive mid-turn, after this bubble is already mounted.
-  const hasActionSteps = useAgentActivityStore(s => s.steps.length > 0);
   const editingMessageId = useChatStore(s => s.editingMessageId);
   const editingMessageContent = useChatStore(s => s.editingMessageContent);
   const activeChatId = useChatStore(s => s.activeChatId);
@@ -191,9 +191,9 @@ export function MessageList({
                      {!editingMessageId && (
                        <div className={`flex items-center gap-1.5 mt-1.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity ${msg.role === 'user' ? 'flex-row-reverse' : 'flex-row'} px-1`}>
                           {msg.role === 'user' && <button onClick={() => { setEditingMessageId(msg.id); setEditingMessageContent(msg.content); }} className="p-1.5 text-ink-3 hover:text-accent hover:bg-wash rounded-md transition-all" title="Edit & Resend"><Edit3 className="w-3.5 h-3.5" /></button>}
-                          <button onClick={() => { navigator.clipboard.writeText(msg.content); onToast("Copied to clipboard!"); }} className="p-1.5 text-ink-3 hover:text-accent hover:bg-wash rounded-md transition-all" title="Copy Content"><Copy className="w-3.5 h-3.5" /></button>
-                          {msg.role === 'bot' && !isGenerating && <button onClick={() => onToggleSpeak(msg.id, msg.content, msg.agentId)} className={`p-1.5 rounded-md transition-all ${speakingId === msg.id ? 'text-danger bg-danger-soft' : 'text-ink-3 hover:text-accent hover:bg-wash'}`} title={speakingId === msg.id ? "Stop Reading" : "Read Aloud"}>{speakingId === msg.id ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}</button>}
-                          <button onClick={() => { onAddTask(msg.content.slice(0, 100)); setShowPlanner(true); }} className="p-1.5 text-ink-3 hover:text-accent hover:bg-wash rounded-md transition-all" title="Turn into task"><ListTodo className="w-3.5 h-3.5" /></button>
+                          <button onClick={() => { navigator.clipboard.writeText(words(msg)); onToast("Copied to clipboard!"); }} className="p-1.5 text-ink-3 hover:text-accent hover:bg-wash rounded-md transition-all" title="Copy Content"><Copy className="w-3.5 h-3.5" /></button>
+                          {msg.role === 'bot' && !isGenerating && <button onClick={() => onToggleSpeak(msg.id, words(msg), msg.agentId)} className={`p-1.5 rounded-md transition-all ${speakingId === msg.id ? 'text-danger bg-danger-soft' : 'text-ink-3 hover:text-accent hover:bg-wash'}`} title={speakingId === msg.id ? "Stop Reading" : "Read Aloud"}>{speakingId === msg.id ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}</button>}
+                          <button onClick={() => { onAddTask(words(msg).slice(0, 100)); setShowPlanner(true); }} className="p-1.5 text-ink-3 hover:text-accent hover:bg-wash rounded-md transition-all" title="Turn into task"><ListTodo className="w-3.5 h-3.5" /></button>
                           <button onClick={() => onBookmark(msg)} className={`p-1.5 rounded-md transition-all ${globalPins.some(p => p.msgId === msg.id) ? 'text-warning bg-warning-soft' : 'text-ink-3 hover:text-warning hover:bg-warning-soft'}`} title={globalPins.some(p => p.msgId === msg.id) ? 'Saved to Library' : 'Save to Library'}><Bookmark className="w-3.5 h-3.5" /></button>
                           <span className="text-[9px] font-bold text-ink-3/60 tracking-wider mx-1.5">
                             {new Date(msg.timestamp || msg.createdAt || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }).toLowerCase()}
@@ -207,29 +207,11 @@ export function MessageList({
             })}
             {isGenerating && !activeMessages[activeMessages.length - 1]?.isStreaming && (
               <div className="flex justify-start">
-                <div className="shrink-0 mr-2 mt-0.5 hidden sm:block">
-                  <AgentIcon agent={activeAssistant} sizeClass="w-4 h-4" containerClass="p-1.5 rounded-lg shadow-sm" />
-                </div>
-                <div className="group relative flex flex-col items-start">
-                  <div className="text-[11px] font-bold text-ink-3 mb-0.5 ml-1">{activeAssistant?.name || 'Agent'}</div>
-                  {/* Once there are real steps to show, the action bubble replaces the dots outright
-                      rather than sitting beside them — two "we're busy" indicators at once is noise.
-                      The dots remain for the genuinely unknowable stretch before the first token,
-                      where any label would be invented. */}
-                  {hasActionSteps ? (
-                    <ActionBubble />
-                  ) : (
-                    <div className="p-3 max-w-[92%] shadow-sm glass-sky border border-edge/50 text-ink rounded-2xl rounded-bl-sm flex items-center gap-2">
-                      <TypingIndicator inline />
-                      {/* The dots alone say "busy" and nothing else, so thirty seconds of
-                          searching looked exactly like thirty seconds of nothing. The stage is
-                          only ever a real step the turn is actually on — never a guess — so it
-                          is shown when there is one and the dots stand alone when there isn't. */}
-                      {turnStage && (
-                        <span className="text-[12px] text-ink-3">{turnStage}…</span>
-                      )}
-                    </div>
-                  )}
+                <div className="shrink-0 mr-3 mt-1 hidden sm:block"><AgentIcon agent={activeAssistant} sizeClass="w-3.5 h-3.5" containerClass="w-7 h-7 rounded-lg bg-panel-2 border border-edge flex items-center justify-center" /></div>
+                {/* The stretch before the reply's own bubble exists. Same line, same place as the
+                    timeline that takes over from it, so the two read as one. */}
+                <div className="flex min-h-[28px] items-center">
+                  <MindReadingIndicator fallback={<TypingIndicator inline />} />
                 </div>
               </div>
             )}

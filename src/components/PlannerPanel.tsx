@@ -7,7 +7,8 @@ import {
 } from 'lucide-react';
 import { AgentIcon } from './ui/AgentIcon';
 import { useTaskStore, taskCoversDate } from '../store/useTaskStore';
-import type { RecurringEvent } from '../store/useTaskStore';
+import type { CalendarEvent, RecurringEvent } from '../store/useTaskStore';
+import { eventDays, eventTimeLabel } from '../lib/dates';
 import { useAgentStore } from '../store/useAgentStore';
 import { useUIStore } from '../store/useUIStore';
 import { useChatStore } from '../store/useChatStore';
@@ -36,6 +37,7 @@ function formatCompletedAt(ms: number): string {
 
 function upcomingEvents(
   recurringEvents: RecurringEvent[],
+  calendarEvents: CalendarEvent[],
   windowDays = 7
 ): { label: string; date: string; emoji: string }[] {
   const today = new Date();
@@ -61,6 +63,10 @@ function upcomingEvents(
       }
     }
 
+    for (const ev of calendarEvents) {
+      if (eventDays(ev).includes(ds)) result.push({ label: ev.allDay ? ev.title : `${ev.title}, ${eventTimeLabel(ev)}`, date: ds, emoji: '📅' });
+    }
+
     // Holidays
     for (const h of getHolidaysForYear(d.getFullYear())) {
       if (h.date === ds) {
@@ -81,6 +87,7 @@ interface PlannerPanelProps {
 export function PlannerPanel({ onDragStart, onDragOver, onDrop }: PlannerPanelProps) {
   const tasks = useTaskStore(s => s.tasks);
   const recurringEvents = useTaskStore(s => s.recurringEvents);
+  const calendarEvents = useTaskStore(s => s.calendarEvents);
   const newTaskInput = useTaskStore(s => s.newTaskInput);
   const newTaskDate = useTaskStore(s => s.newTaskDate);
   const newTaskDetails = useTaskStore(s => s.newTaskDetails);
@@ -183,7 +190,7 @@ export function PlannerPanel({ onDragStart, onDragOver, onDrop }: PlannerPanelPr
     }),
   [calendarYear, calendarMonth]);
 
-  const upcoming = useMemo(() => upcomingEvents(recurringEvents), [recurringEvents]);
+  const upcoming = useMemo(() => upcomingEvents(recurringEvents, calendarEvents), [recurringEvents, calendarEvents]);
 
   const handleManualTaskSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -279,11 +286,13 @@ export function PlannerPanel({ onDragStart, onDragOver, onDrop }: PlannerPanelPr
                   const isSelected = ds === newTaskDate;
                   const dayTasks = displayTasks.filter(t => !t.completed && taskCoversDate(t, ds));
                   const dayBirthdays = recurringEvents.filter(ev => ev.month === calendarMonth && ev.day === dateObj.getDate());
+                  const dayEvents = calendarEvents.filter(ev => eventDays(ev).includes(ds));
                   const dayHolidays = holidaysThisMonth.filter(h => h.date === ds);
                   return (
                     <div key={ds} onClick={() => { setNewTaskDate(ds); setSelectedDayDetail(ds === selectedDayDetail ? null : ds); }} className={`min-h-[80px] p-2 rounded-xl border transition-all cursor-pointer flex flex-col gap-1 ${isSelected ? 'border-accent bg-accent-soft/40' : isToday ? 'border-edge-2' : 'border-edge hover:border-accent/50'}`}>
                       <span className={`text-xs font-bold ${isToday ? 'text-accent' : 'text-ink-3'}`}>{dateObj.getDate()}</span>
                       {dayTasks.map(t => <div key={t.id} className="text-[9px] font-bold truncate bg-accent-soft text-accent-soft-ink px-1.5 py-0.5 rounded" title={t.title}>{t.title}</div>)}
+                      {dayEvents.map(ev => <div key={ev.id} className="text-[9px] font-bold truncate bg-indigo-100 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 px-1.5 py-0.5 rounded" title={ev.title}>{ev.title}</div>)}
                       {dayHolidays.map(h => <div key={h.date + h.name} className="text-[9px] font-bold truncate bg-rose-100 dark:bg-rose-900/30 text-rose-700 dark:text-rose-300 px-1.5 py-0.5 rounded" title={h.name}>{h.emoji} {h.name}</div>)}
                       {dayBirthdays.map(ev => <div key={ev.id} className="text-[9px] font-bold truncate bg-indigo-100 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 px-1.5 py-0.5 rounded" title={ev.name}>🎂 {ev.name.split(' ')[0]}</div>)}
                     </div>
@@ -299,6 +308,7 @@ export function PlannerPanel({ onDragStart, onDragOver, onDrop }: PlannerPanelPr
                 const detailDate = new Date(parseInt(yyyy), monthNum - 1, dayNum);
                 const detailTasks = displayTasks.filter(t => taskCoversDate(t, selectedDayDetail));
                 const detailHolidays = holidaysThisMonth.filter(h => h.date === selectedDayDetail);
+                const detailEvents = calendarEvents.filter(ev => eventDays(ev).includes(selectedDayDetail));
                 const detailBirthdays = recurringEvents.filter(ev => ev.month === monthNum && ev.day === dayNum);
                 return (
                   <div className="mt-4 p-4 rounded-2xl border border-edge bg-inset animate-in slide-in-from-top-2 duration-200">
@@ -322,7 +332,13 @@ export function PlannerPanel({ onDragStart, onDragOver, onDrop }: PlannerPanelPr
                         </span>
                       </div>
                     ))}
-                    {detailTasks.length === 0 && detailHolidays.length === 0 && detailBirthdays.length === 0 && (
+                    {detailEvents.map(ev => (
+                      <div key={ev.id} className="flex items-center gap-2 px-3 py-2 mb-1 rounded-xl bg-indigo-50 dark:bg-indigo-900/20 border border-indigo-100 dark:border-indigo-800">
+                        <span className="text-sm font-bold text-indigo-700 dark:text-indigo-300 flex-1">{ev.title}</span>
+                        <span className="text-xs text-ink-3">{eventTimeLabel(ev)}</span>
+                      </div>
+                    ))}
+                    {detailTasks.length === 0 && detailEvents.length === 0 && detailHolidays.length === 0 && detailBirthdays.length === 0 && (
                       <p className="text-xs text-ink-3 text-center py-2">Nothing scheduled</p>
                     )}
                     {detailTasks.map(task => (

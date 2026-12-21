@@ -13,6 +13,7 @@ import { useAgentStore } from '../store/useAgentStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { useMemoryStore } from '../store/useMemoryStore';
 import { filterMobileAgents } from './mobileAgentFilter';
+import { cardBlocks, plainReply, splitReply, visibleReply, visibleStream } from './replyParts';
 
 const RELAY_WS_URL = 'ws://127.0.0.1:8765/v1/ws';
 const STATUS_RETRY_MS = 30_000;
@@ -22,6 +23,16 @@ let started = false;
 let ws: WebSocket | null = null;
 let reconnectMs = 1000;
 const activeRuns = new Map<string, AbortController>();
+
+/**
+ * A reply as the phone should show it: words only, since reasoning, tool calls and cards would arrive
+ * there as raw code. Actions aren't run from the phone, so one that was asked for says where to go.
+ */
+export function forPhone(content: unknown): string {
+  const note = splitReply(content).some(p => p.kind === 'action') ? "I can't do that from your phone. Ask me again in Docent on your Mac."
+    : cardBlocks(visibleReply(content)).length ? 'Open Docent on your Mac to review it.' : '';
+  return [plainReply(content), note].filter(Boolean).join('\n\n');
+}
 
 export function startRelayBridge() {
   if (started) return;
@@ -108,7 +119,7 @@ async function handleFrame(frame: any) {
             agentId: chat.primaryAgentId ?? chat.folderId,
             updatedAt: chat.updatedAt ?? chat.createdAt ?? 0,
             messageCount: msgs.length,
-            lastMessage: typeof last?.content === 'string' ? last.content.slice(0, 140) : '',
+            lastMessage: (last?.role === 'user' ? String(last.content ?? '') : forPhone(last?.content)).slice(0, 140),
           };
         });
       return reply(deviceId, { type: 'history.list.result', reqId, chats: summaries });
@@ -122,7 +133,7 @@ async function handleFrame(frame: any) {
         messages: msgs.slice(-200).map((m: any) => ({
           id: m.id,
           role: m.role === 'bot' ? 'assistant' : (m.role ?? 'user'),
-          content: typeof m.content === 'string' ? m.content : '',
+          content: m.role === 'user' ? String(m.content ?? '') : forPhone(m.content),
           agentId: m.agentId ?? null,
           timestamp: m.timestamp ?? m.createdAt ?? null,
         })),
@@ -187,6 +198,7 @@ async function handleChatSend(frame: any) {
   activeRuns.set(reqId, controller);
 
   let streamed = '';
+  const nextWords = visibleStream();
   const finalize = (content: string) => {
     useChatStore.getState().setMessages((prev: Record<string, any[]>) => ({
       ...prev,
@@ -216,7 +228,8 @@ async function handleChatSend(frame: any) {
           ...prev,
           [chatId]: (prev[chatId] ?? []).map((m: any) => m.id === botMsgId ? { ...m, content: streamed } : m),
         }));
-        reply(deviceId, { type: 'chat.token', reqId, chatId, token: chunk });
+        const words = nextWords(chunk);
+        if (words) reply(deviceId, { type: 'chat.token', reqId, chatId, token: words });
       },
       signal: controller.signal,
       appSettings,
@@ -229,7 +242,7 @@ async function handleChatSend(frame: any) {
       type: 'chat.done',
       reqId,
       chatId,
-      message: { id: botMsgId, role: 'assistant', content: response, agentId: agent.id, agentName: agent.name, timestamp: Date.now() },
+      message: { id: botMsgId, role: 'assistant', content: forPhone(response), agentId: agent.id, agentName: agent.name, timestamp: Date.now() },
     });
   } catch (e: any) {
     finalize(streamed);

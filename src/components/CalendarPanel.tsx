@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   CalendarDays, ChevronLeft, ChevronRight, X, Plus,
-  ListTodo, Cake, CalendarPlus,
+  ListTodo, Cake, CalendarPlus, Trash2,
 } from 'lucide-react';
 import clsx from 'clsx';
 import { invoke } from '@tauri-apps/api/core';
@@ -14,24 +14,7 @@ import { useSettingsStore } from '../store/useSettingsStore';
 import { ConnectorAccessGate } from './ui/ConnectorAccessGate';
 import { useToolContextStore } from '../store/useToolContextStore';
 import { usePanelResource } from '../lib/panelCache';
-
-const MONTHS = [
-  'January', 'February', 'March', 'April', 'May', 'June',
-  'July', 'August', 'September', 'October', 'November', 'December',
-];
-const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-
-/** Local (timezone-safe) ISO date string 'YYYY-MM-DD' for a Date. */
-function toLocalISODate(dateObj: Date): string {
-  const offset = dateObj.getTimezoneOffset() * 60000;
-  return new Date(dateObj.getTime() - offset).toISOString().split('T')[0];
-}
-
-/** Add `n` days to an ISO date string, returning a new ISO date string. */
-function addISODays(iso: string, n: number): string {
-  const [y, m, d] = iso.split('-').map(Number);
-  return toLocalISODate(new Date(y, m - 1, d + n));
-}
+import { addISODays, eventDays, eventMs, eventTimeLabel, eventWhenLabel, MONTHS, toLocalISODate, WEEKDAYS } from '../lib/dates';
 
 const EVENT_EMOJI: Record<RecurringEvent['type'], string> = {
   birthday: '🎂',
@@ -46,6 +29,7 @@ export interface CalendarPanelProps {
 export function CalendarPanel({ onToast }: CalendarPanelProps) {
   const tasks = useTaskStore(s => s.tasks);
   const recurringEvents = useTaskStore(s => s.recurringEvents);
+  const calendarEvents = useTaskStore(s => s.calendarEvents);
   const addRecurringEvent = useTaskStore(s => s.addRecurringEvent);
   const addTask = useTaskStore(s => s.addTask);
 
@@ -129,13 +113,13 @@ export function CalendarPanel({ onToast }: CalendarPanelProps) {
       }
     },
   });
-  // Local recurring-event edits should reflect immediately (they feed the local backend).
-  useEffect(() => { loadEvents(); }, [loadEvents, recurringEvents]);
+  // Edits to local events should show immediately (they feed the local backend).
+  useEffect(() => { loadEvents(); }, [loadEvents, recurringEvents, calendarEvents]);
 
   // Publish the visible month to the docked agent's context.
   useEffect(() => {
     const text = events.length
-      ? events.map(e => `${e.start.slice(0, 10)} — ${e.title}`).join('\n')
+      ? events.map(e => `${eventWhenLabel(e)} — ${e.title}`).join('\n')
       : '(no events this month)';
     useToolContextStore.getState().setToolContext({ label: `Calendar — ${MONTHS[month]} ${year}`, text, source: 'calendar' });
     return () => useToolContextStore.getState().clearToolContext();
@@ -152,11 +136,13 @@ export function CalendarPanel({ onToast }: CalendarPanelProps) {
 
   const eventsByDate = useMemo(() => {
     const map = new Map<string, CalEvent[]>();
-    for (const ev of events) {
-      const key = ev.start.slice(0, 10);
-      const list = map.get(key);
-      if (list) list.push(ev);
-      else map.set(key, [ev]);
+    const sorted = [...events].sort((a, b) => Number(b.allDay) - Number(a.allDay) || eventMs(a.start) - eventMs(b.start));
+    for (const ev of sorted) {
+      for (const day of eventDays(ev)) {
+        const list = map.get(day);
+        if (list) list.push(ev);
+        else map.set(day, [ev]);
+      }
     }
     return map;
   }, [events]);
@@ -223,6 +209,24 @@ export function CalendarPanel({ onToast }: CalendarPanelProps) {
     }
     onToast(`Added ${evType} for ${name}`);
     closeForm();
+  };
+
+  const selectedEvents = selectedDay ? eventsByDate.get(selectedDay) ?? [] : [];
+
+  const deleteEvent = async (ev: CalEvent) => {
+    const { changeCalendarEvents, calendarEvents: all } = useTaskStore.getState();
+    const removed = all.find(e => e.id === ev.id);
+    if (!removed) return;
+    try {
+      await changeCalendarEvents(events => events.filter(e => e.id !== ev.id));
+      // Undo restores the same id, so a followed schedule still recognises the game.
+      onToast(`Deleted "${ev.title}"`, {
+        label: 'Undo',
+        onClick: () => { changeCalendarEvents(events => [...events, removed]).catch(() => onToast("Couldn't put it back.")); },
+      });
+    } catch (e: any) {
+      onToast(e?.message ?? "Couldn't delete it.");
+    }
   };
 
   const selectedLabel = useMemo(() => {
@@ -358,9 +362,10 @@ export function CalendarPanel({ onToast }: CalendarPanelProps) {
                   {dayEvents.map(ev => (
                     <span
                       key={ev.id}
-                      title={ev.title}
+                      title={ev.allDay ? ev.title : `${ev.title}, ${eventTimeLabel(ev)}`}
                       className="text-[9px] font-bold truncate px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-700 dark:text-indigo-300"
                     >
+                      {!ev.allDay && <span className="font-medium opacity-80">{eventTimeLabel(ev)} </span>}
                       {ev.title}
                     </span>
                   ))}
@@ -396,6 +401,31 @@ export function CalendarPanel({ onToast }: CalendarPanelProps) {
               <X className="w-4 h-4" />
             </button>
           </div>
+
+          {selectedEvents.length > 0 && (
+            <ul className="mb-3 max-h-40 overflow-y-auto divide-y divide-edge">
+              {selectedEvents.map(ev => (
+                <li key={ev.id} className="flex items-start gap-3 py-2">
+                  <span className="w-16 shrink-0 text-xs text-ink-3 pt-0.5">{eventTimeLabel(ev)}</span>
+                  <span className="flex-1 min-w-0">
+                    <span className="block text-sm font-medium text-ink">{ev.title}</span>
+                    {ev.location && <span className="block text-xs text-ink-3">{ev.location}</span>}
+                    {ev.notes && <span className="block text-xs text-ink-3 whitespace-pre-line">{ev.notes}</span>}
+                  </span>
+                  {ev.source === 'local' && ev.recurrence !== 'yearly' && (
+                    <button
+                      type="button"
+                      aria-label={`Delete ${ev.title}`}
+                      onClick={() => { void deleteEvent(ev); }}
+                      className="p-1 rounded text-ink-3 hover:text-danger transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
 
           {/* Mode toggle */}
           <div className="flex gap-1 mb-3">

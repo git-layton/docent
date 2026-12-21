@@ -16,6 +16,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { generateTextResponse } from './llm';
 import { writeMemory } from '../lib/ipc';
 import { useReceiptStore } from './receipts';
+import { getCalendar } from './connectors';
+import { addISODays, eventMs, toLocalISODate } from '../lib/dates';
 
 export type RoutineTrigger =
   | { kind: 'daily'; hour: number; minute: number }
@@ -451,9 +453,17 @@ async function gatherCalendar(): Promise<string[]> {
     'eventkit_list_events',
     { startMs: startOfDay.getTime(), endMs: startOfDay.getTime() + 48 * 60 * 60 * 1000 },
   ).catch(() => []);
-  if (!events.length) return [];
+  // Docent's own calendar too, when that is the one in use. (With the Apple calendar selected, the
+  // list above already is it.)
+  const calendar = getCalendar();
+  const own = calendar.backend === 'eventkit' ? [] : (await calendar
+    .listEvents(toLocalISODate(startOfDay), addISODays(toLocalISODate(startOfDay), 1))
+    .catch(() => []))
+    .map(e => ({ title: e.title, start: eventMs(e.start), end: eventMs(e.end), allDay: e.allDay, location: e.location ?? '' }));
+  const all = [...events, ...own].sort((a, b) => a.start - b.start);
+  if (!all.length) return [];
   const fmt = (ms: number) => new Date(ms).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
-  return ['CALENDAR — next 48h:\n' + events.map(e =>
+  return ['CALENDAR — next 48h:\n' + all.map(e =>
     `- ${e.allDay ? 'All day' : fmt(e.start)}: ${e.title}${e.location ? ` @ ${e.location}` : ''}`).join('\n')];
 }
 

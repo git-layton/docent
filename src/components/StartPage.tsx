@@ -19,6 +19,7 @@ import { useUIStore } from '../store/useUIStore';
 import { useAgentStore } from '../store/useAgentStore';
 import { useWeatherStore, weatherCondition } from '../store/useWeatherStore';
 import { useTaskStore, taskCoversDate } from '../store/useTaskStore';
+import { eventDays } from '../lib/dates';
 import { useChatStore } from '../store/useChatStore';
 import { type SearchDoc } from '../services/universalSearch';
 import { OmniSearch } from './OmniSearch';
@@ -140,6 +141,7 @@ export function StartPage({ onAsk, tabId }: StartPageProps) {
   const omniTabs = useSpaceStore((s) => s.omniTabs);
   const tasks = useTaskStore((s) => s.tasks);
   const recurringEvents = useTaskStore((s) => s.recurringEvents);
+  const calendarEvents = useTaskStore((s) => s.calendarEvents);
   const chats = useChatStore((s) => s.chats);
   const assistants = useAgentStore((s) => s.assistants);
   const activeSpace = useSpaceStore((s) => s.spaces.find((sp) => sp.id === s.activeSpaceId) ?? null);
@@ -239,14 +241,17 @@ export function StartPage({ onAsk, tabId }: StartPageProps) {
     const docsToday = (savedApps ?? []).filter((d: any) => (d.updatedAt ?? 0) >= dayStart && d.type !== 'code').length;
     const drafts = (savedApps ?? []).filter((d: any) => d.type !== 'image' && d.type !== 'doc').length;
     const mailCount = ((integrations as any)?.mailAccounts ?? []).length;
-    const todayEvents = (recurringEvents ?? []).filter((e: any) => e.month === now.getMonth() + 1 && e.day === now.getDate());
+    const todayEvents = [
+      ...(calendarEvents ?? []).filter((e) => eventDays(e).includes(iso)).map((e) => e.title),
+      ...(recurringEvents ?? []).filter((e: any) => e.month === now.getMonth() + 1 && e.day === now.getDate()).map((e) => e.name),
+    ];
     const sub: Record<string, string | undefined> = {
       todo: open.length > 0 ? `${open.length} open task${open.length !== 1 ? 's' : ''}` : undefined,
       doc: docsToday > 0 ? `${docsToday} edited today` : undefined,
       canvas: drafts > 0 ? `${drafts} draft${drafts !== 1 ? 's' : ''}` : undefined,
       browser: bookmarks.length > 0 ? `${bookmarks.length} saved tab${bookmarks.length !== 1 ? 's' : ''}` : undefined,
       inbox: mailCount > 0 ? `${mailCount} account${mailCount !== 1 ? 's' : ''} connected` : undefined,
-      calendar: todayEvents.length > 0 ? `Today: ${todayEvents[0].name}` : dueToday.length > 0 ? `Due: ${dueToday[0].title}` : undefined,
+      calendar: todayEvents.length > 0 ? `Today: ${todayEvents[0]}` : dueToday.length > 0 ? `Due: ${dueToday[0].title}` : undefined,
     };
     // Only Docent's OWN work earns a badge. Tasks are things you asked Docent to hold; unread mail
     // and unread chats are Mail's and Messages' business, and surfacing them here made Docent a
@@ -255,7 +260,7 @@ export function StartPage({ onAsk, tabId }: StartPageProps) {
       todo: dueToday.length > 0 ? { text: `${dueToday.length} due`, tone: 'warning' } : undefined,
     };
     return { sub, badge };
-  }, [now, tasks, savedApps, bookmarks, integrations, recurringEvents]);
+  }, [now, tasks, savedApps, bookmarks, integrations, recurringEvents, calendarEvents]);
 
   // ── Pick up where you left off: most recent doc + most recent chat ──
   const recentDoc = docs[0];

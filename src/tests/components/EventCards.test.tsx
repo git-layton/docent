@@ -1,9 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, act } from '@testing-library/react';
 import { EventCard, EventUpdateCard, EventDeleteCard, GcalUpdateCard, GcalDeleteCard } from '../../components/EventCards';
 import { CalendarPanel } from '../../components/CalendarPanel';
 import { useTaskStore } from '../../store/useTaskStore';
+import { db } from '../../services/database';
 
 const MONTHS = [
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -11,7 +12,8 @@ const MONTHS = [
 ];
 
 beforeEach(() => {
-  useTaskStore.setState({ tasks: [], recurringEvents: [] });
+  localStorage.clear();
+  useTaskStore.setState({ tasks: [], recurringEvents: [], calendarEvents: [] });
   vi.useFakeTimers();
   vi.setSystemTime(new Date(2026, 5, 15, 12, 0, 0)); // 2026-06-15
 });
@@ -34,12 +36,14 @@ describe('EventCard (one-time / multi-day)', () => {
     expect((screen.getByLabelText('Details') as HTMLTextAreaElement).value).toBe('Bring laptop');
   });
 
-  it('books a multi-day event with an edited end date and details', () => {
-    const addTask = vi.fn();
-    const setShowPlanner = vi.fn();
-    const onToast = vi.fn();
-    useTaskStore.setState({ addTask, setShowPlanner });
+  const saved = () => useTaskStore.getState().calendarEvents;
+  const addToCalendar = async () => {
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /add event/i })); });
+    await vi.waitFor(() => expect(saved()).toHaveLength(1));
+  };
 
+  it('saves a multi-day event to the calendar, not as a to-do', async () => {
+    const onToast = vi.fn();
     render(
       <EventCard data={{ type: 'date', title: 'Conf', dueDate: '2026-06-20' }} onToast={onToast} />,
     );
@@ -48,26 +52,66 @@ describe('EventCard (one-time / multi-day)', () => {
     fireEvent.change(screen.getByLabelText('Event title'), { target: { value: 'DevConf 2026' } });
     fireEvent.change(screen.getByLabelText('End date'), { target: { value: '2026-06-23' } });
     fireEvent.change(screen.getByLabelText('Details'), { target: { value: 'Hotel booked' } });
+    await addToCalendar();
 
-    fireEvent.click(screen.getByRole('button', { name: /add event/i }));
-
-    expect(addTask).toHaveBeenCalledTimes(1);
-    expect(addTask).toHaveBeenCalledWith('DevConf 2026', '2026-06-20', 'Hotel booked', '', '2026-06-23');
-    expect(setShowPlanner).toHaveBeenCalledWith(true);
-    expect(onToast).toHaveBeenCalledWith('Added "DevConf 2026" (2026-06-20 → 2026-06-23)');
+    expect(saved()[0]).toMatchObject({ title: 'DevConf 2026', start: '2026-06-20', end: '2026-06-23', allDay: true, notes: 'Hotel booked' });
+    expect(useTaskStore.getState().tasks).toEqual([]);
+    expect(onToast).toHaveBeenCalledWith('Added "DevConf 2026" (Sat, Jun 20)');
   });
 
-  it('drops an end date that is not after the start (single-day)', () => {
-    const addTask = vi.fn();
-    useTaskStore.setState({ addTask, setShowPlanner: vi.fn() });
-
+  it('drops an end date that is not after the start (single-day)', async () => {
     render(<EventCard data={{ type: 'date', title: 'Lunch', dueDate: '2026-06-20' }} onToast={() => {}} />);
 
     // End equal to start -> not a real span.
     fireEvent.change(screen.getByLabelText('End date'), { target: { value: '2026-06-20' } });
-    fireEvent.click(screen.getByRole('button', { name: /add event/i }));
+    await addToCalendar();
 
-    expect(addTask).toHaveBeenCalledWith('Lunch', '2026-06-20', '', '', null);
+    expect(saved()[0]).toMatchObject({ title: 'Lunch', start: '2026-06-20', end: '2026-06-20', allDay: true });
+  });
+
+  it('keeps the time the agent gave, and a late end runs into the next morning', async () => {
+    render(<EventCard data={{ type: 'date', title: 'Late game', dueDate: '2026-06-20', time: '22:00' }} onToast={() => {}} />);
+    expect((screen.getByLabelText('Start time') as HTMLInputElement).value).toBe('22:00');
+    fireEvent.change(screen.getByLabelText('End time'), { target: { value: '00:30' } });
+    await addToCalendar();
+
+    expect(saved()[0]).toMatchObject({
+      allDay: false,
+      start: new Date('2026-06-20T22:00').toISOString(),
+      end: new Date('2026-06-21T00:30').toISOString(),
+    });
+  });
+
+  it('says so, and stays open, when the event could not be saved', async () => {
+    const set = vi.spyOn(db, 'set').mockResolvedValue(false);
+    const onToast = vi.fn();
+    render(<EventCard data={{ type: 'date', title: 'Lunch', dueDate: '2026-06-20' }} onToast={onToast} />);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /add event/i })); });
+    await vi.waitFor(() => expect(onToast).toHaveBeenCalledWith(expect.stringContaining("Couldn't")));
+    expect(screen.getByRole('button', { name: /add event/i })).toBeEnabled();
+    set.mockRestore();
+  });
+});
+
+describe('one-time calendar events: edit and delete', () => {
+  const game = { id: 'cal-1', title: 'Pacers at Lakers', start: new Date('2026-06-20T22:00').toISOString(), end: new Date('2026-06-21T00:30').toISOString(), allDay: false };
+
+  it('moves an event to a new date and keeps its time', async () => {
+    useTaskStore.setState({ calendarEvents: [game] });
+    render(<EventUpdateCard data={{ id: 'cal-1', dueDate: '2026-06-22' }} onToast={() => {}} />);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /save changes/i })); });
+    await vi.waitFor(() => expect(useTaskStore.getState().calendarEvents[0]).toMatchObject({
+      title: 'Pacers at Lakers',
+      start: new Date('2026-06-22T22:00').toISOString(),
+      end: new Date('2026-06-23T00:30').toISOString(),
+    }));
+  });
+
+  it('deletes the one that was named', async () => {
+    useTaskStore.setState({ calendarEvents: [game, { ...game, id: 'cal-2', title: 'Pacers at Suns' }] });
+    render(<EventDeleteCard data={{ title: 'suns' }} onToast={() => {}} />);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^delete$/i })); });
+    await vi.waitFor(() => expect(useTaskStore.getState().calendarEvents.map(e => e.id)).toEqual(['cal-1']));
   });
 });
 

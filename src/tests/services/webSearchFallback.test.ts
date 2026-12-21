@@ -47,6 +47,16 @@ describe('web search → keyless browser fallback', () => {
     expect(result.toolData).toContain('keyless browser result');
   });
 
+  it('keeps going when only Wikipedia answered, and keeps what it found', async () => {
+    vi.mocked(fetchWithRetry).mockImplementation(async (url: any) =>
+      (String(url).includes('wikipedia') ? { query: { search: [{ title: 'Mars', snippet: 'A <b>planet</b>' }] } } : {}) as any);
+    const result = await webSearchCapability.execute(makeCtx());
+    expect(browseExecute).toHaveBeenCalledOnce();
+    expect(result.sources.map(s => s.url)).toEqual(['https://example.com', 'https://en.wikipedia.org/wiki/Mars']);
+    expect(result.toolData).toContain('A planet');
+    expect(result.toolData).toContain('keyless browser result');
+  });
+
   it('does NOT fall back when an API provider returns results', async () => {
     vi.mocked(fetchWithRetry).mockImplementation(async (url: any) => {
       if (typeof url === 'string' && url.includes('tavily')) {

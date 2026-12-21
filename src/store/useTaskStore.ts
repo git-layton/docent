@@ -12,6 +12,20 @@ export interface RecurringEvent {
 }
 
 /**
+ * A one-time event in Docent's own calendar. Yearly events stay in `recurringEvents`.
+ * All-day events use 'YYYY-MM-DD' for both ends (inclusive); timed events use full ISO datetimes.
+ */
+export interface CalendarEvent {
+  id: string;
+  title: string;
+  start: string;
+  end: string;
+  allDay: boolean;
+  location?: string;
+  notes?: string;
+}
+
+/**
  * Whether a task occupies the given ISO date ('YYYY-MM-DD'), accounting for
  * multi-day spans. Lexicographic comparison is correct for zero-padded ISO
  * dates. A task with no `endDate` (or an `endDate` before its start) is treated
@@ -26,6 +40,7 @@ export function taskCoversDate(t: any, iso: string): boolean {
 interface TaskStore {
   tasks: any[];
   recurringEvents: RecurringEvent[];
+  calendarEvents: CalendarEvent[];
   showPlanner: boolean;
   plannerView: string;
   currentMonthDate: Date;
@@ -45,6 +60,13 @@ interface TaskStore {
   addRecurringEvent: (e: Omit<RecurringEvent, 'id'>) => void;
   updateRecurringEvent: (id: string, patch: Partial<Omit<RecurringEvent, 'id'>>) => void;
   deleteRecurringEvent: (id: string) => void;
+  /**
+   * Change the one-time events and save them. `change` gets the saved list and returns the new one.
+   * Rejects if the save fails, so nothing is ever reported as added when it wasn't.
+   */
+  changeCalendarEvents: (change: (events: CalendarEvent[]) => CalendarEvent[]) => Promise<void>;
+  /** Re-read the events another window just saved. */
+  reloadCalendarEvents: () => Promise<void>;
   setShowPlanner: (v: boolean | ((prev: boolean) => boolean)) => void;
   setPlannerView: (v: string) => void;
   setCurrentMonthDate: (d: Date) => void;
@@ -60,9 +82,13 @@ interface TaskStore {
   persist: () => Promise<void>;
 }
 
+// One write at a time, so two quick changes can't both start from the same saved list.
+let calendarWrite: Promise<unknown> = Promise.resolve();
+
 export const useTaskStore = create<TaskStore>((set, get) => ({
   tasks: [],
   recurringEvents: [],
+  calendarEvents: [],
   showPlanner: false,
   plannerView: 'list',
   currentMonthDate: new Date(),
@@ -169,6 +195,26 @@ export const useTaskStore = create<TaskStore>((set, get) => ({
     db.set('recurringEvents', recurringEvents);
   },
 
+  changeCalendarEvents: (change) => {
+    const run = calendarWrite.then(async () => {
+      // Start from the saved list, not memory: the overlay and pop-out windows have their own copy
+      // of this store, and writing a stale one would erase what another window added. If the read
+      // comes back empty-handed, memory is the safer base (never treat a failed read as "no events").
+      const saved = await db.get('calendarEvents', null);
+      const next = change(Array.isArray(saved) ? saved : get().calendarEvents);
+      if ((await db.set('calendarEvents', next)) === false) throw new Error('Couldn\'t save to your calendar.');
+      set({ calendarEvents: next });
+      import('@tauri-apps/api/event').then(({ emit }) => emit('calendar-updated')).catch(() => {});
+    });
+    calendarWrite = run.catch(() => {});
+    return run;
+  },
+
+  reloadCalendarEvents: async () => {
+    const saved = await db.get('calendarEvents', null);
+    if (Array.isArray(saved)) set({ calendarEvents: saved });
+  },
+
   setShowPlanner: (v) =>
     set(s => ({ showPlanner: typeof v === 'function' ? v(s.showPlanner) : v })),
   setPlannerView: (v) => set({ plannerView: v }),
@@ -184,7 +230,8 @@ export const useTaskStore = create<TaskStore>((set, get) => ({
   hydrate: async () => {
     const tasks = await db.get('tasks', []);
     const recurringEvents = await db.get('recurringEvents', []);
-    set({ tasks, recurringEvents });
+    const calendarEvents = await db.get('calendarEvents', []);
+    set({ tasks, recurringEvents, calendarEvents });
   },
 
   persist: async () => {

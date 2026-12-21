@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { generateTextResponse, buildSystemPrompt } from '../../services/llm'
+import { generateTextResponse, buildSystemPrompt, charBudget } from '../../services/llm'
 
 // ─── Seam ②: the send path ────────────────────────────────────────────────────
 //
@@ -212,5 +212,37 @@ describe('send path — the assembled request fits the model', () => {
       profile: 'p'.repeat(40_000),
     })
     expect(prompt.length).toBeLessThan(32768 * 4)
+  })
+})
+
+describe('send path — a later round of the same turn', () => {
+  const sentMessages = () => JSON.parse(fetchMock.mock.calls.slice(-1)[0][1].body).messages as Array<{ role: string; content: string }>
+  const history = [{ id: 'u1', role: 'user', content: 'when do the pacers play?', timestamp: 1 }]
+
+  it('puts lookup results after the question without losing the question, however long they are', async () => {
+    const followUp = [
+      { role: 'bot', content: 'call' },
+      { role: 'user', content: `RESULTS ${'x'.repeat(20_000)}` },
+    ]
+    await send({ messages: history, followUp })
+    expect(sentMessages().map(m => [m.role, m.content.slice(0, 8)])).toEqual([
+      ['system', expect.any(String)], ['user', 'when do '], ['assistant', 'call'], ['user', 'RESULTS '],
+    ])
+  })
+
+  it('shortens results that cannot fit rather than failing', async () => {
+    await send({ messages: history, followUp: [{ role: 'user', content: 'x'.repeat(500_000) }] })
+    const total = sentMessages().reduce((n, m) => n + m.content.length, 0)
+    expect(total).toBeLessThan(charBudget(32768) + 1000)
+    expect(sentMessages().slice(-1)[0].content).toContain('cut short')
+  })
+
+  it('does not send old reasoning or tool calls back to the model', async () => {
+    await send({ messages: [
+      { id: 'a', role: 'user', content: 'add it' },
+      { id: 'b', role: 'bot', content: '<think>hmm</think>\nOn it.\n```forge:action\n{"tool":"event","op":"create","title":"Fake"}\n```' },
+      { id: 'c', role: 'user', content: 'thanks' },
+    ] })
+    expect(sentMessages()[2].content).toBe('On it.')
   })
 })

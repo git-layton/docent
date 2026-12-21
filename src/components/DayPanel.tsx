@@ -1,16 +1,13 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { CalendarDays, ChevronLeft, ChevronRight, CheckCircle2, Circle, Plus, RotateCw, Trash2, Zap } from 'lucide-react';
 import clsx from 'clsx';
-import { invoke } from '@tauri-apps/api/core';
 import { useTaskStore } from '../store/useTaskStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { usePanelResource } from '../lib/panelCache';
 import { useToolContextStore } from '../store/useToolContextStore';
-import { getTasks } from '../services/connectors';
-import type { TaskItem } from '../services/connectors';
-import { toLocalISODate, addISODays, formatTime, formatDuration, computeFreeMinutes, capacityHint, MONTHS, WEEKDAYS, CalEventSlice } from '../lib/dates';
-
-type CalEvent = { title: string; start: number; end: number; allDay: boolean; location: string; calendar: string };
+import { getCalendar, getTasks } from '../services/connectors';
+import type { CalEvent, TaskItem } from '../services/connectors';
+import { toLocalISODate, addISODays, eventDays, eventMs, formatTime, formatDuration, computeFreeMinutes, capacityHint, MONTHS, WEEKDAYS, CalEventSlice } from '../lib/dates';
 
 const WORK_START_HOUR = 8;
 const WORK_END_HOUR = 18;
@@ -50,16 +47,15 @@ export function DayPanel() {
     enabled: eventkitTasksActive,
   });
 
-  // Calendar events for the viewed day (±1h buffer so events straddling midnight show)
   const { startMs, endMs } = dayBounds(viewIso);
-  const bufferMs = 60 * 60_000;
+  // Whichever calendar is selected in settings, Docent's own included.
+  const recurringEvents = useTaskStore(s => s.recurringEvents);
+  const calendarEvents = useTaskStore(s => s.calendarEvents);
   const { data: calEvents = [], loading: evLoading, refresh: reloadEvents } = usePanelResource<CalEvent[]>({
     key: `day:events:${viewIso}:${calendarBackend}`,
-    fetch: () => calendarBackend === 'eventkit'
-      ? invoke<CalEvent[]>('eventkit_list_events', { startMs: startMs - bufferMs, endMs: endMs + bufferMs })
-      : Promise.resolve([]),
-    enabled: calendarBackend === 'eventkit',
+    fetch: () => getCalendar().listEvents(viewIso, viewIso),
   });
+  useEffect(() => { reloadEvents(); }, [reloadEvents, recurringEvents, calendarEvents]);
 
   const displayTasks: any[] = eventkitTasksActive ? nativeItems : tasks;
 
@@ -68,19 +64,17 @@ export function DayPanel() {
     displayTasks.filter((t: any) => !t.completed && (!t.dueDate || t.dueDate === viewIso)),
   [displayTasks, viewIso]);
 
-  // Events sorted by start time, filtered to the viewed day
+  // The whole day, evenings included. Only the free-time math below is limited to working hours.
   const todayEvents = useMemo(() =>
     calEvents
-      .filter(e => {
-        if (e.allDay) return true; // include all-day events
-        return e.start < endMs + bufferMs && e.end > startMs - bufferMs;
-      })
-      .sort((a, b) => a.start - b.start),
-  [calEvents, startMs, endMs, bufferMs]);
+      .filter(e => eventDays(e).includes(viewIso))
+      .map(e => ({ ...e, startMs: eventMs(e.start), endMs: eventMs(e.end) }))
+      .sort((a, b) => Number(b.allDay) - Number(a.allDay) || a.startMs - b.startMs),
+  [calEvents, viewIso]);
 
   // Capacity math (pure)
   const freeMinutes = useMemo(() => {
-    const slices: CalEventSlice[] = todayEvents.map(e => ({ title: e.title, startMs: e.start, endMs: e.end, allDay: e.allDay }));
+    const slices: CalEventSlice[] = todayEvents.map(e => ({ title: e.title, startMs: e.startMs, endMs: e.endMs, allDay: e.allDay }));
     return computeFreeMinutes(slices, startMs, endMs);
   }, [todayEvents, startMs, endMs]);
 
@@ -90,7 +84,7 @@ export function DayPanel() {
   useMemo(() => {
     const text = [
       `Day: ${formatDayHeading(viewIso)}`,
-      todayEvents.length ? `Events:\n${todayEvents.map(e => `- ${e.allDay ? 'All day' : `${formatTime(e.start)}–${formatTime(e.end)}`}: ${e.title}`).join('\n')}` : 'No events.',
+      todayEvents.length ? `Events:\n${todayEvents.map(e => `- ${e.allDay ? 'All day' : `${formatTime(e.startMs)}–${formatTime(e.endMs)}`}: ${e.title}`).join('\n')}` : 'No events.',
       todayTasks.length ? `Tasks:\n${todayTasks.map((t: any) => `- ${t.title}`).join('\n')}` : 'No tasks.',
       hint,
     ].join('\n\n');
@@ -160,19 +154,17 @@ export function DayPanel() {
             Events
           </div>
           <div className="flex-1 overflow-y-auto">
-            {calendarBackend !== 'eventkit' ? (
-              <div className="p-4 text-xs text-ink-3">Connect macOS Calendar in Settings → Integrations to see events here.</div>
-            ) : evLoading && todayEvents.length === 0 ? (
+            {evLoading && todayEvents.length === 0 ? (
               <div className="p-4 flex items-center gap-2 text-ink-3 text-xs"><RotateCw className="w-3.5 h-3.5 animate-spin" /> Loading…</div>
             ) : todayEvents.length === 0 ? (
-              <div className="p-4 text-xs text-ink-3">No events today.</div>
+              <div className="p-4 text-xs text-ink-3">{isToday ? 'No events today.' : 'No events this day.'}</div>
             ) : (
               <div className="divide-y divide-edge">
                 {todayEvents.map((ev, i) => (
                   <div key={i} className="px-4 py-3 flex flex-col gap-0.5">
                     <span className="text-sm font-medium text-ink truncate">{ev.title}</span>
                     <span className="text-xs text-ink-3">
-                      {ev.allDay ? 'All day' : `${formatTime(ev.start)} – ${formatTime(ev.end)}`}
+                      {ev.allDay ? 'All day' : `${formatTime(ev.startMs)} – ${formatTime(ev.endMs)}`}
                     </span>
                     {ev.location ? <span className="text-xs text-ink-3 truncate">{ev.location}</span> : null}
                   </div>

@@ -6,17 +6,43 @@ import {
 import { useTaskStore } from '../store/useTaskStore';
 import type { RecurringEvent } from '../store/useTaskStore';
 import { useSettingsStore } from '../store/useSettingsStore';
+import { getCalendar } from '../services/connectors';
+import { localCalendar } from '../services/connectors/backends/local';
+import { normalizeEventTimes } from '../services/connectors/mappers';
+import { addISODays, eventMs, eventWhenLabel, isDateOnly, localDayOf, toLocalISODate } from '../lib/dates';
 
-/** Local (timezone-safe) ISO date string 'YYYY-MM-DD' for a Date. */
-function toLocalISODate(d: Date): string {
-  const offset = d.getTimezoneOffset() * 60000;
-  return new Date(d.getTime() - offset).toISOString().split('T')[0];
+/** Local 'HH:MM' for a timed ISO datetime, '' for a bare date or anything unreadable. */
+function clockTime(iso?: string): string {
+  if (!iso || isDateOnly(iso)) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
-/** Add `n` days to an ISO date string, returning a new ISO date string. */
-function addISODays(iso: string, n: number): string {
-  const [y, m, d] = iso.split('-').map(Number);
-  return toLocalISODate(new Date(y, m - 1, d + n));
+/** What the agent sent → the card's date and time fields. Accepts `start` or `dueDate` + `time`. */
+function eventFields(data: any): { start: string; time: string; end: string; endTime: string } {
+  const start = String(data?.start ?? data?.dueDate ?? '');
+  const end = String(data?.end ?? data?.endDate ?? '');
+  const hhmm = (v: unknown) => (/^\d{2}:\d{2}$/.test(String(v ?? '')) ? String(v) : '');
+  const startDay = start ? localDayOf(start) : toLocalISODate(new Date());
+  const endDay = end ? localDayOf(end) : '';
+  return {
+    start: startDay,
+    time: hhmm(data?.time) || clockTime(start),
+    end: endDay === startDay ? '' : endDay,
+    endTime: hhmm(data?.endTime) || clockTime(end),
+  };
+}
+
+/** The card's fields → times the calendar can store. An end earlier than the start is dropped. */
+function eventTimes(f: { start: string; time: string; end: string; endTime: string }): { start: string; end: string; allDay: boolean } {
+  const lastDay = f.end > f.start ? f.end : f.start;
+  if (!f.time) return { start: f.start, end: lastDay, allDay: true };
+  const start = `${f.start}T${f.time}`;
+  let end = f.endTime ? `${lastDay}T${f.endTime}` : lastDay > f.start ? `${lastDay}T${f.time}` : '';
+  // '10:00 PM to 12:30 AM' means the next morning.
+  if (f.endTime && lastDay === f.start && f.endTime < f.time) end = `${addISODays(f.start, 1)}T${f.endTime}`;
+  return normalizeEventTimes({ start, end, allDay: false });
 }
 
 /** Strip an ISO datetime down to what an <input type="datetime-local"> wants. */
@@ -40,8 +66,36 @@ const EVENT_TYPE_OPTS: { value: RecurringEvent['type']; label: string }[] = [
   { value: 'custom', label: '🎉 Custom' },
 ];
 
+type EventWhen = ReturnType<typeof eventFields>;
+
+/** Start and end, with optional times. No start time means all day. */
+function EventTimeFields({ value, onChange }: { value: EventWhen; onChange: (v: EventWhen) => void }) {
+  const set = (patch: Partial<EventWhen>) => onChange({ ...value, ...patch });
+  const optional = <span className="normal-case text-ink-3">(optional)</span>;
+  return (
+    <>
+      <div>
+        <label className={labelCls}>Start date</label>
+        <input aria-label="Start date" type="date" className={fieldCls} value={value.start} onChange={e => set({ start: e.target.value })} />
+      </div>
+      <div>
+        <label className={labelCls}>Start time {optional}</label>
+        <input aria-label="Start time" type="time" className={fieldCls} value={value.time} onChange={e => set({ time: e.target.value })} />
+      </div>
+      <div>
+        <label className={labelCls}>End date {optional}</label>
+        <input aria-label="End date" type="date" className={fieldCls} value={value.end} min={value.start} onChange={e => set({ end: e.target.value })} />
+      </div>
+      <div>
+        <label className={labelCls}>End time {optional}</label>
+        <input aria-label="End time" type="time" className={fieldCls} value={value.endTime} disabled={!value.time} onChange={e => set({ endTime: e.target.value })} />
+      </div>
+    </>
+  );
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
-// Local calendar event — editable before it's added to the planner.
+// Local calendar event — editable before it's added to the calendar.
 // Handles both recurring (birthday/anniversary/custom) and one-time/multi-day.
 // ─────────────────────────────────────────────────────────────────────────────
 export function EventCard({ data, onToast }: { data: any; onToast: (m: string) => void }) {
@@ -61,13 +115,13 @@ export function EventCard({ data, onToast }: { data: any; onToast: (m: string) =
 
   // One-time / multi-day state
   const [title, setTitle] = useState<string>(data?.title ?? data?.name ?? '');
-  const [start, setStart] = useState<string>(data?.dueDate ?? toLocalISODate(new Date()));
-  const [end, setEnd] = useState<string>(data?.endDate ?? '');
-  const [details, setDetails] = useState<string>(data?.details ?? '');
+  const [when, setWhen] = useState(() => eventFields(data));
+  const [details, setDetails] = useState<string>(data?.details ?? data?.notes ?? '');
 
+  const [busy, setBusy] = useState(false);
   const [added, setAdded] = useState(false);
 
-  const submit = () => {
+  const submit = async () => {
     const store = useTaskStore.getState();
     if (isRecurring) {
       if (!name.trim()) { onToast('Add a name first.'); return; }
@@ -77,14 +131,28 @@ export function EventCard({ data, onToast }: { data: any; onToast: (m: string) =
         year: data?.year ?? (type === 'birthday' || type === 'anniversary' ? y : undefined),
       });
       onToast(`Added ${type} for ${name.trim()}`);
-    } else {
-      if (!title.trim()) { onToast('Add a title first.'); return; }
-      const cleanEnd = end && end > start ? end : null;
-      store.addTask(title.trim(), start, details.trim(), '', cleanEnd);
-      onToast(cleanEnd ? `Added "${title.trim()}" (${start} → ${cleanEnd})` : `Added "${title.trim()}"`);
+      store.setShowPlanner(true);
+      setAdded(true);
+      return;
     }
-    store.setShowPlanner(true);
-    setAdded(true);
+    if (!title.trim()) { onToast('Add a title first.'); return; }
+    setBusy(true);
+    try {
+      const times = eventTimes(when);
+      await getCalendar().createEvent({
+        title: title.trim(),
+        ...times,
+        location: data?.location || undefined,
+        notes: details.trim() || undefined,
+        recurrence: 'none',
+      });
+      onToast(`Added "${title.trim()}" (${eventWhenLabel(times)})`);
+      setAdded(true);
+    } catch (e: any) {
+      onToast(`Couldn't add it: ${e?.message ?? e}`);
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -116,14 +184,7 @@ export function EventCard({ data, onToast }: { data: any; onToast: (m: string) =
             <label className={labelCls}>Title</label>
             <input aria-label="Event title" className={fieldCls} value={title} onChange={e => setTitle(e.target.value)} placeholder="Event title…" />
           </div>
-          <div>
-            <label className={labelCls}>Start date</label>
-            <input aria-label="Start date" type="date" className={fieldCls} value={start} onChange={e => setStart(e.target.value)} />
-          </div>
-          <div>
-            <label className={labelCls}>End date <span className="normal-case text-ink-3">(optional)</span></label>
-            <input aria-label="End date" type="date" className={fieldCls} value={end} min={start} onChange={e => setEnd(e.target.value)} />
-          </div>
+          <EventTimeFields value={when} onChange={setWhen} />
           <div className="col-span-2">
             <label className={labelCls}>Details</label>
             <textarea aria-label="Details" className={`${fieldCls} resize-y min-h-[60px]`} value={details} onChange={e => setDetails(e.target.value)} placeholder="Notes, agenda, links…" />
@@ -132,11 +193,11 @@ export function EventCard({ data, onToast }: { data: any; onToast: (m: string) =
       )}
 
       <button
-        onClick={submit}
-        disabled={added}
+        onClick={() => { void submit(); }}
+        disabled={added || busy}
         className="flex items-center justify-center gap-2 py-2.5 rounded-lg text-xs font-bold bg-accent hover:bg-accent-strong disabled:bg-success disabled:cursor-default text-on-accent shadow-md transition-all active:scale-95"
       >
-        {added ? <><Check className="w-3.5 h-3.5" /> Added to Planner</> : <><CalendarPlus className="w-3.5 h-3.5" /> Add Event</>}
+        {added ? <><Check className="w-3.5 h-3.5" /> Added</> : <><CalendarPlus className="w-3.5 h-3.5" /> Add Event</>}
       </button>
     </div>
   );
@@ -291,12 +352,14 @@ export function GcalEventCard({ data, onToast }: { data: any; onToast: (m: strin
 // (surfaced to the agent in context) and falls back to a case-insensitive
 // title/name match so a slightly-off reference still finds its target.
 // ─────────────────────────────────────────────────────────────────────────────
-type LocalTarget = { kind: 'task' | 'recurring' | null; item: any };
+type LocalTarget = { kind: 'task' | 'event' | 'recurring' | null; item: any };
 
 function resolveLocalTarget(data: any): LocalTarget {
-  const { tasks, recurringEvents } = useTaskStore.getState();
+  const { tasks, recurringEvents, calendarEvents } = useTaskStore.getState();
   const id = data?.id;
   if (id) {
+    const e = calendarEvents.find(x => x.id === id);
+    if (e) return { kind: 'event', item: e };
     const t = tasks.find((x: any) => x.id === id);
     if (t) return { kind: 'task', item: t };
     const r = recurringEvents.find((x: any) => x.id === id);
@@ -307,6 +370,12 @@ function resolveLocalTarget(data: any): LocalTarget {
     const t = tasks.find((x: any) => (x.title ?? '').toLowerCase() === query)
       ?? tasks.find((x: any) => (x.title ?? '').toLowerCase().includes(query));
     if (t) return { kind: 'task', item: t };
+    // Upcoming first: "the Lakers game" means the next one, not one from last month.
+    const events = [...calendarEvents].sort((a, b) =>
+      Number(eventMs(a.end) < Date.now()) - Number(eventMs(b.end) < Date.now()) || eventMs(a.start) - eventMs(b.start));
+    const e = events.find(x => x.title.toLowerCase() === query)
+      ?? events.find(x => x.title.toLowerCase().includes(query));
+    if (e) return { kind: 'event', item: e };
     const r = recurringEvents.find((x: any) => (x.name ?? '').toLowerCase() === query)
       ?? recurringEvents.find((x: any) => (x.name ?? '').toLowerCase().includes(query));
     if (r) return { kind: 'recurring', item: r };
@@ -333,7 +402,16 @@ export function EventUpdateCard({ data, onToast }: { data: any; onToast: (m: str
   const [title, setTitle] = useState<string>(data?.title ?? item?.title ?? '');
   const [dueDate, setDueDate] = useState<string>(data?.dueDate ?? item?.dueDate ?? '');
   const [endDate, setEndDate] = useState<string>(data?.endDate ?? item?.endDate ?? '');
-  const [details, setDetails] = useState<string>(data?.details ?? item?.details ?? '');
+  const [details, setDetails] = useState<string>(data?.details ?? item?.details ?? item?.notes ?? '');
+
+  // One-time event fields: the saved times, with whatever the agent wants changed laid on top.
+  // A new date alone keeps the saved clock time.
+  const [when, setWhen] = useState<EventWhen>(() => {
+    const saved = eventFields(kind === 'event' ? item : {});
+    if (!data?.start && !data?.dueDate && !data?.time) return saved;
+    const asked = eventFields({ ...data, start: data?.start ?? data?.dueDate ?? saved.start });
+    return { ...asked, time: asked.time || saved.time, endTime: asked.endTime || (asked.time ? '' : saved.endTime) };
+  });
 
   // Recurring fields
   const [name, setName] = useState<string>(data?.name ?? item?.name ?? '');
@@ -349,8 +427,19 @@ export function EventUpdateCard({ data, onToast }: { data: any; onToast: (m: str
 
   if (kind === null) return <NotFoundCard tone="amber" what={String(data?.title ?? data?.name ?? data?.id ?? 'that item')} />;
 
-  const submit = () => {
+  const submit = async () => {
     const store = useTaskStore.getState();
+    if (kind === 'event') {
+      try {
+        await localCalendar.updateEvent(item.id, { title: title.trim() || item.title, ...eventTimes(when), notes: details.trim() });
+      } catch (e: any) {
+        onToast(`Couldn't save that: ${e?.message ?? e}`);
+        return;
+      }
+      onToast(`Updated "${title.trim() || item.title}"`);
+      setDone(true);
+      return;
+    }
     if (kind === 'task') {
       const cleanEnd = endDate && endDate > dueDate ? endDate : null;
       store.updateTask(item.id, { title: title.trim() || item.title, dueDate: dueDate || item.dueDate, endDate: cleanEnd, details });
@@ -364,7 +453,7 @@ export function EventUpdateCard({ data, onToast }: { data: any; onToast: (m: str
     setDone(true);
   };
 
-  const oldDateLabel = kind === 'task'
+  const oldDateLabel = kind === 'event' ? eventWhenLabel(item) : kind === 'task'
     ? `${item.dueDate ?? '—'}${item.endDate && item.endDate > item.dueDate ? ` → ${item.endDate}` : ''}`
     : `${String(item.month).padStart(2, '0')}-${String(item.day).padStart(2, '0')}`;
 
@@ -374,10 +463,22 @@ export function EventUpdateCard({ data, onToast }: { data: any; onToast: (m: str
         <Pencil className="w-4 h-4" /> Update Calendar Item
       </div>
       <p className="text-[11px] text-ink-2 flex items-center gap-1.5">
-        Currently: <span className="font-bold text-ink">{kind === 'task' ? item.title : item.name}</span> · {oldDateLabel}
+        Currently: <span className="font-bold text-ink">{kind === 'recurring' ? item.name : item.title}</span> · {oldDateLabel}
       </p>
 
-      {kind === 'task' ? (
+      {kind === 'event' ? (
+        <div className="grid grid-cols-2 gap-2">
+          <div className="col-span-2">
+            <label className={labelCls}>Title</label>
+            <input aria-label="Event title" className={fieldCls} value={title} onChange={e => setTitle(e.target.value)} />
+          </div>
+          <EventTimeFields value={when} onChange={setWhen} />
+          <div className="col-span-2">
+            <label className={labelCls}>Details</label>
+            <textarea aria-label="Details" className={`${fieldCls} resize-y min-h-[60px]`} value={details} onChange={e => setDetails(e.target.value)} />
+          </div>
+        </div>
+      ) : kind === 'task' ? (
         <div className="grid grid-cols-2 gap-2">
           <div className="col-span-2">
             <label className={labelCls}>Title</label>
@@ -416,7 +517,7 @@ export function EventUpdateCard({ data, onToast }: { data: any; onToast: (m: str
       )}
 
       <button
-        onClick={submit}
+        onClick={() => { void submit(); }}
         disabled={done}
         className="flex items-center justify-center gap-2 py-2.5 rounded-lg text-xs font-bold bg-accent hover:bg-accent-strong disabled:bg-success disabled:cursor-default text-on-accent shadow-md transition-all active:scale-95"
       >
@@ -435,10 +536,13 @@ export function EventDeleteCard({ data, onToast }: { data: any; onToast: (m: str
 
   if (kind === null) return <NotFoundCard tone="rose" what={String(data?.title ?? data?.name ?? data?.id ?? 'that item')} />;
 
-  const label = kind === 'task' ? item.title : item.name;
-  const onDelete = () => {
+  const label = kind === 'recurring' ? item.name : item.title;
+  const onDelete = async () => {
     const store = useTaskStore.getState();
-    if (kind === 'task') store.deleteTask(item.id);
+    if (kind === 'event') {
+      try { await localCalendar.deleteEvent(item.id); }
+      catch (e: any) { onToast(`Couldn't delete it: ${e?.message ?? e}`); return; }
+    } else if (kind === 'task') store.deleteTask(item.id);
     else store.deleteRecurringEvent(item.id);
     onToast(`Deleted "${label}"`);
     setDone(true);
@@ -451,10 +555,10 @@ export function EventDeleteCard({ data, onToast }: { data: any; onToast: (m: str
       </div>
       <p className="text-sm text-ink-2">
         Remove <span className="font-bold">{label}</span>
-        <span className="text-ink-3"> · {kind === 'task' ? (item.dueDate ?? 'no date') : `${String(item.month).padStart(2, '0')}-${String(item.day).padStart(2, '0')}`}</span>?
+        <span className="text-ink-3"> · {kind === 'event' ? eventWhenLabel(item) : kind === 'task' ? (item.dueDate ?? 'no date') : `${String(item.month).padStart(2, '0')}-${String(item.day).padStart(2, '0')}`}</span>?
       </p>
       <button
-        onClick={onDelete}
+        onClick={() => { void onDelete(); }}
         disabled={done}
         className="flex items-center justify-center gap-2 py-2.5 rounded-lg text-xs font-bold bg-danger hover:opacity-90 disabled:bg-success disabled:cursor-default text-danger-soft shadow-md transition-all active:scale-95"
       >

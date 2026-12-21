@@ -387,6 +387,19 @@ export function selectPrimaryToolRoute(decision: MemoryGatekeeperDecision): Tool
   return decision.toolRoutes.find(route => route !== 'none') ?? null;
 }
 
+/**
+ * Every route to run before answering. Usually one. "Look up X" checks the user's notes first, and
+ * used to stop there, so asking for a web search never searched the web. Someone who names their
+ * notes ("search my notes for X") still gets only those.
+ */
+export function selectToolRoutes(decision: MemoryGatekeeperDecision, text: string): ToolRoute[] {
+  const primary = selectPrimaryToolRoute(decision);
+  if (!primary) return [];
+  const web = decision.toolRoutes.find(r => r === 'web_search' || r === 'browser');
+  const wantsBoth = primary === 'memory_search' && web && WEB_SEARCH_RE.test(text) && !MEMORY_SEARCH_RE.test(text);
+  return wantsBoth ? [primary, web] : [primary];
+}
+
 export function extractMemoryCandidateText(text: string): string {
   let cleaned = stripSystemPrefixes(text);
   cleaned = cleaned

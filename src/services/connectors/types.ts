@@ -63,6 +63,9 @@ export interface CalendarConnector {
   createEvent(e: NewCalEvent): Promise<string>;
   updateEvent(id: string, patch: Partial<NewCalEvent>): Promise<void>;
   deleteEvent(id: string): Promise<void>;
+  /** One-save versions for many one-time events. Optional: addEvents/removeEvents fall back to a loop. */
+  createEvents?(events: NewCalEvent[]): Promise<string[]>;
+  deleteEvents?(ids: string[]): Promise<void>;
 }
 
 export interface TasksConnector {

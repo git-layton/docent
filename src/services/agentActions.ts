@@ -12,6 +12,7 @@ import { useUIStore } from '../store/useUIStore';
 import { useSpaceStore } from '../store/useSpaceStore';
 import { generateId } from '../lib/id';
 import { validateAgentAction } from './modelBlocks';
+import { splitReply, toolCallsIn, withoutActions } from './replyParts';
 import { useReceiptStore, type ReceiptSurface } from './receipts';
 
 export interface AgentAction {
@@ -41,81 +42,40 @@ export function actionNeedsApproval(a: AgentAction, turnIngestedUntrusted = fals
   return false;
 }
 
-/** Parses JSON tolerantly, escaping unescaped newlines in strings */
-function parseTolerantJson(text: string): any {
-  const sanitized = text.replace(/"([^"\\]*(\\.[^"\\]*)*)"/g, (match) => {
-    return match.replace(/\n/g, '\\n').replace(/\r/g, '\\r');
-  });
-  return JSON.parse(sanitized);
-}
-
-/** Extract ```forge:action``` JSON blocks from an agent message. Tolerant — skips malformed
- * blocks AND known ops whose load-bearing fields are missing/invalid (schema-checked in
- * modelBlocks), so an action that would apply garbage never reaches execution. */
+/**
+ * Extract the actions in an agent message. Tolerant: skips malformed blocks AND known ops whose
+ * load-bearing fields are missing/invalid (schema-checked in modelBlocks), so an action that would
+ * apply garbage never reaches execution.
+ *
+ * splitReply decides what counts as a tool call. It accepts more than the documented ```forge:action
+ * fence, because models drift off it, and that is safe because it widens nothing else:
+ * validateAgentAction is still the only gate, so a block runs only if it names a real tool and op and
+ * satisfies that op's schema. Unfinished blocks, and anything inside the model's reasoning, never run.
+ */
 export function parseAgentActions(text: string): AgentAction[] {
-  if (!text) return [];
   const out: AgentAction[] = [];
   const seen = new Set<string>();
-  // Any fenced block, not only ```forge:action. Models drift off the documented fence — the same
-  // drift that produced raw tool JSON in a reply — and a legitimate, fully-valid action should still
-  // run when it arrives as ```json. Widening the FENCE is safe because it widens nothing else:
-  // validateAgentAction is still the only gate, so a block reaches execution only if it names a real
-  // tool and op and satisfies that op's schema. Prose and ordinary code fences fail it and are
-  // ignored, exactly as before.
-  const re = /```[a-zA-Z:]*\s*\n?([\s\S]*?)```/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text)) !== null) {
-    try {
-      const parsed = parseTolerantJson(m[1].trim());
-      for (const raw of Array.isArray(parsed) ? parsed : [parsed]) {
-        const a = validateAgentAction(raw);
-        if (!a) continue;
-        // The same action emitted twice (once per fence style) must not run twice.
-        const key = JSON.stringify(a);
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push(a as AgentAction);
-      }
-    } catch {
-      /* not JSON, or malformed — ordinary code block, skip */
+  for (const part of splitReply(text)) {
+    if (part.kind !== 'action' || part.open) continue;
+    for (const raw of toolCallsIn(part.body)) {
+      const a = validateAgentAction(raw);
+      if (!a) continue;
+      // The same action emitted twice (once per fence style) must not run twice.
+      const key = JSON.stringify(a);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(a as AgentAction);
     }
   }
   return out;
 }
 
-/** Does this fenced body look like a tool call the model meant to make? */
-function isToolCallJson(body: string): boolean {
-  try {
-    const parsed = parseTolerantJson(body.trim());
-    const items = Array.isArray(parsed) ? parsed : [parsed];
-    return items.length > 0 && items.every(
-      it => it && typeof it === 'object' && typeof (it as any).tool === 'string',
-    );
-  } catch {
-    return false;
-  }
-}
-
 /**
- * Strip action blocks so they don't render as raw code to the user.
- *
- * Strips ANY fenced JSON carrying a `tool` field, not just ```forge:action``` — because the failure
- * this exists to prevent is the model drifting off the documented fence. Observed in the wild: asked
- * to search, the model emitted ```json {"tool":"web_search","query":"…"}```. `web_search` is a
- * *capability* (routed by toolRouter), not a forge:action verb, so the model had invented a call
- * that no grammar accepts — and because the fence wasn't `forge:action`, the old regex neither
- * executed it NOR removed it. The user got a wall of raw tool JSON in the middle of a reply.
- *
- * Nothing is executed by this widening; it only decides what the user SEES. An unrunnable tool call
- * is a bug either way, and showing it to the user is strictly worse than hiding it.
+ * Strip tool calls so they don't show as raw code, runnable or not. An unrunnable call (say, a tool
+ * the model invented) is a bug either way, and showing it is strictly worse than hiding it.
  */
 export function stripActionBlocks(text: string): string {
-  return text
-    .replace(/```forge:action\s*[\s\S]*?```/g, '')
-    // Any other fenced block (```json, ``` , ```forge:action already handled) whose body is a tool call.
-    .replace(/```[a-zA-Z:]*\s*\n?([\s\S]*?)```/g, (whole, body) => (isToolCallJson(body) ? '' : whole))
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  return withoutActions(text);
 }
 
 // ─── Card actions ─────────────────────────────────────────────────────────────

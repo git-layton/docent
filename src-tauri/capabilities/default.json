@@ -19,6 +19,7 @@
         { "url": "https://api.tavily.com/*" },
         { "url": "https://api.search.brave.com/*" },
         { "url": "https://en.wikipedia.org/*" },
+        { "url": "https://site.api.espn.com/*" },
         { "url": "https://cdnjs.cloudflare.com/*" },
         { "url": "https://www.google.com/*" },
         { "url": "http://127.0.0.1:*/*" },
