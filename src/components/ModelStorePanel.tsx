@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
-import { Download, CheckCircle, Loader2, AlertCircle, ExternalLink, Zap, Search, FolderOpen, Eye, Mic, ShieldAlert, Trash2 } from 'lucide-react';
+import { Download, CheckCircle, Loader2, AlertCircle, ExternalLink, Zap, Search, FolderOpen, Eye, Mic, ShieldAlert, Trash2, ChevronDown, ChevronUp } from 'lucide-react';
 import { MODEL_CATALOG, recommendSetup, fitOnMac, type CatalogModel } from '../data/modelCatalog';
 import { supportsVision } from '../services/llm';
 
@@ -42,6 +42,9 @@ export function ModelStorePanel({ ramMb, isAppleSilicon, onModelReady, onDownloa
   const [states, setStates] = useState<Record<string, ModelState>>({});
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState<'All' | 'General' | 'Coder' | 'Reasoning' | 'Vision' | 'Audio'>('All');
+  // One assistant = one obvious pick. Lead with the recommended model and keep the full
+  // catalog (coder/reasoning tiers, won't-fit models) a click away behind "Show all".
+  const [showAll, setShowAll] = useState(false);
   const [importing, setImporting] = useState(false);
   const unlistenRef = useRef<(() => void) | null>(null);
   const ramGb = Math.floor(ramMb / 1024);
@@ -313,6 +316,8 @@ export function ModelStorePanel({ ramMb, isAppleSilicon, onModelReady, onDownloa
     .map(({ m }) => m);
 
   const hasResults = recommended.length + others.length + tooLarge.length > 0;
+  // A search is an explicit "show me everything", so it expands the list on its own.
+  const expanded = showAll || search.trim().length > 0;
 
   return (
     <div className="space-y-2">
@@ -328,21 +333,23 @@ export function ModelStorePanel({ ramMb, isAppleSilicon, onModelReady, onDownloa
             className="w-full pl-8 pr-3 py-2 text-xs bg-inset border border-edge rounded-xl outline-none focus:border-accent transition-colors"
           />
         </div>
-        <div className="flex items-center gap-2 overflow-x-auto pb-2 no-scrollbar">
-          {(['All', 'General', 'Coder', 'Reasoning', 'Vision', 'Audio'] as const).map(role => (
-            <button
-              key={role}
-              onClick={() => setRoleFilter(role)}
-              className={`shrink-0 px-4 py-1.5 text-[10px] font-black uppercase tracking-widest rounded-full border transition-all ${
-                roleFilter === role
-                  ? 'bg-ink text-surface border-ink shadow-md'
-                  : 'bg-panel-2 text-ink-2 border-edge hover:bg-panel shadow-sm'
-              }`}
-            >
-              {role}
-            </button>
-          ))}
-        </div>
+        {expanded && (
+          <div className="flex items-center gap-2 overflow-x-auto pb-2 no-scrollbar">
+            {(['All', 'General', 'Coder', 'Reasoning', 'Vision', 'Audio'] as const).map(role => (
+              <button
+                key={role}
+                onClick={() => setRoleFilter(role)}
+                className={`shrink-0 px-4 py-1.5 text-[10px] font-black uppercase tracking-widest rounded-full border transition-all ${
+                  roleFilter === role
+                    ? 'bg-ink text-surface border-ink shadow-md'
+                    : 'bg-panel-2 text-ink-2 border-edge hover:bg-panel shadow-sm'
+                }`}
+              >
+                {role}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {!hasResults && (
@@ -357,7 +364,16 @@ export function ModelStorePanel({ ramMb, isAppleSilicon, onModelReady, onDownloa
           {recommended.map(({ m }) => <ModelCard key={m.id} model={m} state={states[m.id]} onDownload={handleDownload} onLoad={handleLoad} onCancel={handleCancel} onDelete={handleDelete} onUse={handleUseModel} />)}
         </div>
       )}
-      {others.length > 0 && (
+      {!expanded && (others.length + tooLarge.length) > 0 && (
+        <button
+          onClick={() => setShowAll(true)}
+          className="w-full flex items-center justify-center gap-1.5 text-[10px] font-black uppercase tracking-widest text-ink-3 hover:text-accent border border-dashed border-edge rounded-xl py-2.5 mt-2 transition-colors"
+        >
+          Show all {others.length + tooLarge.length} models
+          <ChevronDown className="w-3.5 h-3.5" />
+        </button>
+      )}
+      {expanded && others.length > 0 && (
         <div className="space-y-3">
           <p className="text-[10px] font-black uppercase tracking-widest text-ink-3 pl-1 pt-4">
             Also runs (Reduced context on your Mac)
@@ -365,7 +381,7 @@ export function ModelStorePanel({ ramMb, isAppleSilicon, onModelReady, onDownloa
           {others.map(({ m, fit }) => <ModelCard key={m.id} model={m} state={states[m.id]} fitLabel={fit.label} onDownload={handleDownload} onLoad={handleLoad} onCancel={handleCancel} onDelete={handleDelete} onUse={handleUseModel} />)}
         </div>
       )}
-      {tooLarge.length > 0 && (
+      {expanded && tooLarge.length > 0 && (
         <div className="space-y-2">
           <p className="text-[10px] font-black uppercase tracking-widest text-ink-3 pt-3">
             Too large for this Mac
@@ -379,6 +395,15 @@ export function ModelStorePanel({ ramMb, isAppleSilicon, onModelReady, onDownloa
             </div>
           ))}
         </div>
+      )}
+      {showAll && !search.trim() && (
+        <button
+          onClick={() => { setShowAll(false); setRoleFilter('All'); }}
+          className="w-full flex items-center justify-center gap-1.5 text-[10px] font-black uppercase tracking-widest text-ink-3 hover:text-accent py-2 transition-colors"
+        >
+          Show fewer
+          <ChevronUp className="w-3.5 h-3.5" />
+        </button>
       )}
       {importRow}
     </div>

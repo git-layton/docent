@@ -1,7 +1,7 @@
 import './index.css';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { relaunch } from "@tauri-apps/plugin-process";
-import { X, Bot, Glasses, Code, FileText, Clock, ListTodo, AlignLeft, MapPin, Workflow, AlertTriangle, Loader2, Activity, UserPlus, Bookmark, MessageSquare, Mail, Layers, Send, CheckCircle2, Monitor, ChevronDown, RefreshCw, ExternalLink, RotateCw, Settings, Search, Info } from 'lucide-react';
+import { X, Bot, Glasses, Code, FileText, Clock, ListTodo, AlignLeft, MapPin, Workflow, AlertTriangle, Loader2, Activity, UserPlus, Bookmark, MessageSquare, Mail, Layers, Send, CheckCircle2, Monitor, ChevronDown, RefreshCw, ExternalLink, RotateCw, Search, Info } from 'lucide-react';
 
 import { db } from './services/database';
 import { checkForUpdatesOnStartup } from './services/updater';
@@ -71,7 +71,6 @@ import { buildDreamerSystemPrompt, buildDreamerUserMessage, DreamerPlanSchema, D
 import { loadLibrarianCharter } from './services/librarianCharter';
 import { generateStructuredResponse, toWireSchema } from './services/structured';
 import { isDue, runRoutine, detectRoutineIntent, type Routine } from './services/routines';
-import { AssistantSettingsModal } from './components/AssistantSettingsModal';
 import { ProfileSettingsModal } from './components/ProfileSettingsModal';
 import { NewSpaceModal } from './components/NewSpaceModal';
 import { ModelWizardModal } from './components/ModelWizardModal';
@@ -133,8 +132,6 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
 
   const assistants = useAgentStore(s => s.assistants);
   const activeFolderId = useAgentStore(s => s.activeFolderId);
-  const editingAssistant = useAgentStore(s => s.editingAssistant);
-  const showAssistantSettings = useAgentStore(s => s.showAssistantSettings);
 
   const models = useSettingsStore(s => s.models);
   const selectedModelId = useSettingsStore(s => s.selectedModelId);
@@ -271,7 +268,6 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
   // view (not App), so a request keeps streaming into the store and is waiting when you return.
   const [generatingChats, setGeneratingChats] = useState<Set<string>>(() => new Set());
   const [isEnhancing, setIsEnhancing] = useState(false);
-  const [isEnhancingPrompt, setIsEnhancingPrompt] = useState(false);
 
   const [isListening, setIsListening] = useState(false);
   
@@ -442,8 +438,6 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
       }));
     }
   };
-  const saveGlobalPins = useMemoryStore.getState().saveGlobalPins;
-  const setMessages = useChatStore.getState().setMessages;
   const setShowSaveModal = useUIStore.getState().setShowSaveModal;
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -497,8 +491,6 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
   }, [anyGenerating]);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const modelDropdownRef = useRef<HTMLDivElement>(null);
-  const avatarUploadRef = useRef<HTMLInputElement>(null);
-  const trainingDocUploadRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const saveTimerRef = useRef<any>(null);
   const isDreamRunningRef = useRef(false);
@@ -1389,64 +1381,6 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
       reader.readAsText(file);
     }
     e.target.value = '';
-  };
-
-  const handleAvatarUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]; if (!file) return;
-    new Promise(res => { const r = new FileReader(); r.onloadend = () => res(r.result); r.readAsDataURL(file); })
-      .then(val => useAgentStore.getState().setEditingAssistant((prev: any) => ({ ...prev, avatar: { type: 'image', value: val } }))); e.target.value = '';
-  };
-
-  const handleTrainingDocUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]; if (!file) return;
-
-    if (file.type.startsWith('image/')) {
-        useUIStore.getState().showToast("Images cannot be added to the Knowledge Base. Use chat attachments instead.");
-        e.target.value = '';
-        return;
-    }
-
-    if (file.type === 'application/pdf') {
-        useUIStore.getState().showToast("Parsing PDF locally... this might take a moment.");
-        try {
-           const text = await extractTextFromPDF(file);
-           if (!text || text.trim().length < 3) {
-             useUIStore.getState().showToast("This PDF appears to be scanned images (no selectable text). Please run it through an OCR tool first, or use a text-based PDF.");
-             e.target.value = '';
-             return;
-           }
-           const MAX_ALWAYS_ON_CHARS = 25_000;
-           if (text.length > MAX_ALWAYS_ON_CHARS) {
-             useUIStore.getState().showToast(`File too large for Always-On Context (${text.length.toLocaleString()} chars). Drop massive files in the Memmo Panel Library (RAG) instead.`);
-             e.target.value = '';
-             return;
-           }
-           useAgentStore.getState().setEditingAssistant((prev: any) => ({ ...prev, trainingDocs: [...(prev.trainingDocs ?? []), { id: generateId('doc'), name: file.name, content: text, type: 'text/plain' }] }));
-           useUIStore.getState().showToast(`PDF added! (${text.length.toLocaleString()} chars)`);
-        } catch (err) {
-           useUIStore.getState().showToast("Failed to parse PDF.");
-           console.error(err);
-        }
-        e.target.value = '';
-        return;
-    }
-
-    new Promise(res => { const r = new FileReader(); r.onloadend = () => res(r.result); r.readAsText(file); })
-      .then(content => useAgentStore.getState().setEditingAssistant((prev: any) => ({ ...prev, trainingDocs: [...(prev.trainingDocs ?? []), { id: generateId('doc'), name: file.name, content, type: file.type }] }))); e.target.value = '';
-  };
-
-  const saveAssistantConfig = () => {
-    const ag = useAgentStore.getState();
-    const ea = ag.editingAssistant;
-    if (ea.id === 'new') {
-      const bot = { ...ea, id: generateId('bot') };
-      ag.setAssistants((prev: any[]) => [...prev, bot]);
-      ag.setActiveFolderId(bot.id);
-      useChatStore.getState().setActiveChatId(null);
-    } else {
-      ag.setAssistants((prev: any[]) => prev.map((a: any) => a.id === ea.id ? ea : a));
-    }
-    ag.setShowAssistantSettings(false);
   };
 
   const saveToLibrary = (asNew = false) => {
@@ -2358,15 +2292,6 @@ export default function App({ isSpotlight = false, isPopOut = false, popOutTabId
     setIsEnhancing(true);
     try { await enhance(_input, 'Fix spelling and grammar in the following message. If it is unclear, also improve clarity. Keep the same meaning, length, and casual tone. Return ONLY the corrected text, nothing else.', (v) => useUIStore.getState().setInput(v)); }
     catch { } finally { setIsEnhancing(false); }
-  };
-  const handleEnhanceSystemPrompt = async () => {
-    const { editingAssistant: _ea } = useAgentStore.getState();
-    const { models: _models, selectedModelId: _selId } = useSettingsStore.getState();
-    const _selectedModel = _models.find((m: any) => m.id === _selId) ?? _models[0] ?? null;
-    if (!_ea?.prompt || isEnhancingPrompt || !_selectedModel) return;
-    setIsEnhancingPrompt(true);
-    try { await enhance(_ea.prompt, 'Rewrite this AI system instruction to be professional and precise. Return ONLY the improved prompt.', val => useAgentStore.getState().setEditingAssistant((prev: any) => ({ ...prev, prompt: val }))); }
-    catch { } finally { setIsEnhancingPrompt(false); }
   };
 
   const processChatRequest = async (chatId: string, userMsg: any, historyToPass: any[]) => {
@@ -4270,17 +4195,6 @@ if (isSpotlight) {
                     >
                       <Search className="w-3.5 h-3.5" />
                     </button>
-                    <button
-                      onClick={() => {
-                        const target = activeAssistant ?? assistants[0] ?? null;
-                        if (target) useAgentStore.getState().setEditingAssistant({ ...target });
-                        useAgentStore.getState().setShowAssistantSettings(true);
-                      }}
-                      className="p-1 rounded text-ink-3 hover:text-ink hover:bg-inset transition-colors"
-                      title="Agent Settings"
-                    >
-                      <Settings className="w-3.5 h-3.5" />
-                    </button>
                   </div>
                 </div>
               }
@@ -4301,29 +4215,6 @@ if (isSpotlight) {
 
       {/* Global ⌘K command palette / library net */}
       <CmdKPalette />
-
-      {/* Assistant Settings */}
-      {showAssistantSettings && editingAssistant && (
-        <AssistantSettingsModal
-          onSave={saveAssistantConfig}
-          trainingDocUploadRef={trainingDocUploadRef}
-          avatarUploadRef={avatarUploadRef}
-          onTrainingDocUpload={handleTrainingDocUpload}
-          onAvatarUpload={handleAvatarUpload}
-          onUnpin={async (chatId, msgId) => {
-            await saveGlobalPins(globalPins.filter(p => p.msgId !== msgId));
-            setMessages(prev => ({
-              ...prev,
-              [chatId]: (prev[chatId] ?? []).map(m =>
-                m.id === msgId ? { ...m, isPinned: false } : m
-              ),
-            }));
-          }}
-          handleEnhanceSystemPrompt={handleEnhanceSystemPrompt}
-          isEnhancingPrompt={isEnhancingPrompt}
-          onRunDreamCycle={runDreamCycle}
-        />
-      )}
 
       {/* Settings is an app tab now, not a modal — the routing effect near the top of App
           turns legacy setShowProfileSettings(true) calls into opening the Settings tab. */}

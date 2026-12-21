@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import {
   Settings, X, ImageIcon, ShieldCheck, Loader2, Wand2, Globe, Database, CalendarDays, Link,
-  MessageSquare, MessageCircle, CheckCircle2, Layers, Plus, Trash2, Eye, Upload, ExternalLink,
+  MessageSquare, MessageCircle, CheckCircle2, Layers, Plus, Trash2, Eye, Upload,
   Sun, Moon, Monitor, Check, ListTodo, Volume2, StickyNote, Sparkles, User, AlertCircle, Telescope
 } from 'lucide-react';
 import { useSettingsStore } from '../store/useSettingsStore';
@@ -407,19 +407,6 @@ export function ProfileSettingsModal({ embedded = false, fetchImageModels, testI
                 <p className="text-tiny text-ink-3 px-3 py-2 font-medium">No sections match “{settingsSearch}”.</p>
               )}
             </div>
-            {/* Per-agent settings — a link-out, not a section */}
-            <button
-              onClick={() => {
-                const st = useAgentStore.getState();
-                const target = st.assistants.find((a: any) => a.id === st.activeFolderId) ?? st.assistants[0] ?? null;
-                if (target) st.setEditingAssistant({ ...target });
-                st.setShowAssistantSettings(true);
-                onClose();
-              }}
-              className="mt-auto flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold text-ink-3 hover:text-ink border border-dashed border-edge-2 hover:bg-wash transition-all text-left"
-            >
-              <ExternalLink className="w-4 h-4 shrink-0" /> <span className="truncate">Per-agent settings</span>
-            </button>
             <VersionFooter />
           </nav>
 

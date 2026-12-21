@@ -572,6 +572,10 @@ function StepModel({ onNext, onSkip }: { onNext: () => void; onSkip: () => void 
   // screen where recommendSetup then had nothing to offer — a dead end that contradicted
   // the card. When the rec is cloud, the card shows the math's own reason instead.
   const localPick = rec?.kind === 'local';
+  // Name the pre-decided local default so first-run leads with it ("auto-ensured") instead of a
+  // generic "On your Mac" the user has to go spelunking for. We never silently download a
+  // multi-GB model — the guarantee is that the default brain is named and one tap away.
+  const recModel = rec?.kind === 'local' ? rec.recommended : null;
   // Tinkerers can still browse the full store (honest per-Mac labels, fit-derived launch)
   // under Advanced whenever the panel itself wouldn't refuse the hardware outright.
   const storeBrowsable = !!hw && hw.isAppleSilicon && hw.totalMb >= 6144;
@@ -767,8 +771,14 @@ function StepModel({ onNext, onSkip }: { onNext: () => void; onSkip: () => void 
                 {localPick && <span className="text-micro font-black uppercase tracking-widest px-1.5 py-0.5 rounded-full bg-accent text-on-accent shrink-0">Recommended</span>}
               </div>
               <p className="text-xs text-ink-2 leading-relaxed flex-1">Private and free, works offline — nothing leaves your Mac. The best models need a powerful Mac.</p>
-              {localPick ? (
-                <Btn onClick={() => setShowLocalSetup(true)} className="w-full">Choose <ArrowRight className="w-4 h-4" /></Btn>
+              {recModel ? (
+                <>
+                  <div className="rounded-xl bg-inset border border-edge px-3 py-2">
+                    <p className="text-xs font-bold text-ink truncate">{recModel.name}</p>
+                    <p className="text-tiny text-ink-3">{Math.round(recModel.sizeMb / 1024)}GB download · one tap, runs entirely on your Mac</p>
+                  </div>
+                  <Btn onClick={() => setShowLocalSetup(true)} className="w-full">Set up on your Mac <ArrowRight className="w-4 h-4" /></Btn>
+                </>
               ) : (
                 <p className="text-[11px] text-ink-3 leading-relaxed rounded-xl bg-inset border border-edge px-3 py-2">{rec.kind === 'cloud' ? rec.reason : 'The cloud is the better fit here.'}</p>
               )}

@@ -1,6 +1,5 @@
 import React, { useMemo, useState, useEffect, useRef } from 'react';
 import {
-  Settings,
   BookOpen,
   Hash, FileText, Zap, Bookmark, Info, Globe
 } from 'lucide-react';
@@ -216,13 +215,6 @@ export function ChatHeader({
                   )}
                 </div>
 
-                {/* Edit link */}
-                <button
-                  onClick={() => { setShowContextPeek(false); useAgentStore.getState().setShowAssistantSettings(true); }}
-                  className="w-full text-[10px] font-bold text-accent hover:text-accent-strong transition-colors text-center pt-2 border-t border-edge"
-                >
-                  Edit in Settings →
-                </button>
               </div>
             )}
           </div>
@@ -255,18 +247,6 @@ export function ChatHeader({
               )}
             </button>
           )}
-          <div className="w-px h-6 bg-edge mx-1" />
-          {/* Chat-specific settings — configure the active assistant. Global/system settings live on the Home hero. */}
-          <button
-            onClick={() => {
-              if (activeAssistant) useAgentStore.getState().setEditingAssistant({ ...activeAssistant });
-              useAgentStore.getState().setShowAssistantSettings(true);
-            }}
-            className="p-2 hover:bg-wash rounded-lg text-ink-3"
-            title="Assistant settings"
-          >
-            <Settings className="w-5 h-5" />
-          </button>
         </div>
       </header>
     </>

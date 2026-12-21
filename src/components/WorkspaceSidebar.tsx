@@ -3,19 +3,19 @@
 // Replaces the browser tab strip + floating AppsRail with one calm, matte-charcoal rail:
 //   • Brand + Space switcher + collapse toggle
 //   • New Chat + ⌘K search
-//   • Focused core navigation (Chat, Knowledge Base, Documents, Create App, To-Do, Activity)
+//   • Focused core navigation (Chat, Knowledge Base, To-Do, Activity)
 //   • Recent chat threads (scrollable, click to resume, hover to delete)
-//   • Pinned utility footer (Agent Settings, Settings)
+//   • Pinned utility footer (Settings)
+// Docent is one assistant: there is no "Agent Settings" surface, and Documents / Create App are
+// no longer nav destinations — the assistant produces a doc/app into the canvas from a
+// conversation (the `doc` / `code-canvas` tab types still exist). See docs/docent-direction.md.
 import React, { useMemo, useState } from 'react';
 import {
   MessageSquare,
   Database,
-  FileText,
-  Code2,
   CheckSquare,
   Activity,
   Settings,
-  SlidersHorizontal,
   Plus,
   Search,
   ChevronDown,
@@ -27,7 +27,6 @@ import {
 import { DocentMark } from './ui/DocentMark';
 import { useSpaceStore } from '../store/useSpaceStore';
 import { useChatStore } from '../store/useChatStore';
-import { useAgentStore } from '../store/useAgentStore';
 import { useUIStore } from '../store/useUIStore';
 import type { ToolTabId } from '../types/omniTab';
 
@@ -71,16 +70,6 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({ onNewChat })
     }
   };
 
-  const openOrFocusTabType = (type: 'doc' | 'code-canvas', label: string) => {
-    const st = useSpaceStore.getState();
-    const existing = st.omniTabs.find(t => t.type === type);
-    if (existing) {
-      st.setActiveTab(existing.id);
-    } else {
-      st.openTab({ type, label });
-    }
-  };
-
   const handleNewChat = () => {
     if (onNewChat) {
       onNewChat();
@@ -88,14 +77,6 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({ onNewChat })
       setActiveChatId(null);
     }
     goToChat();
-  };
-
-  const handleOpenAgentSettings = () => {
-    const st = useAgentStore.getState();
-    const target =
-      st.assistants.find((a: any) => a.id === st.activeFolderId) ?? st.assistants[0] ?? null;
-    if (target) st.setEditingAssistant({ ...target });
-    st.setShowAssistantSettings(true);
   };
 
   const recentChats = useMemo(() => {
@@ -119,20 +100,6 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({ onNewChat })
       icon: Database,
       active: activeToolId === 'knowledge-graph',
       onClick: () => openOrFocusTool('knowledge-graph', 'Knowledge Base'),
-    },
-    {
-      id: 'doc',
-      label: 'Documents',
-      icon: FileText,
-      active: activeToolId === 'doc',
-      onClick: () => openOrFocusTabType('doc', 'Untitled Doc'),
-    },
-    {
-      id: 'code-canvas',
-      label: 'Create App',
-      icon: Code2,
-      active: activeToolId === 'code-canvas',
-      onClick: () => openOrFocusTabType('code-canvas', 'Untitled Canvas'),
     },
     {
       id: 'planner',
@@ -185,13 +152,6 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({ onNewChat })
           );
         })}
         <div className="mt-auto flex flex-col items-center gap-1 pt-2 border-t border-edge w-full px-2">
-          <button
-            onClick={handleOpenAgentSettings}
-            title="Agent Settings"
-            className="w-9 h-9 rounded-lg flex items-center justify-center text-ink-3 hover:text-ink hover:bg-wash/60 transition-colors"
-          >
-            <SlidersHorizontal className="w-4 h-4" />
-          </button>
           <button
             onClick={() => openOrFocusTool('settings', 'Settings')}
             title="Settings"
@@ -378,13 +338,6 @@ export const WorkspaceSidebar: React.FC<WorkspaceSidebarProps> = ({ onNewChat })
 
       {/* Pinned utility footer */}
       <div className="p-2 border-t border-edge space-y-0.5 shrink-0">
-        <button
-          onClick={handleOpenAgentSettings}
-          className="w-full h-8 px-2.5 rounded-lg flex items-center gap-2.5 text-[12.5px] font-medium text-ink-2 hover:text-ink hover:bg-wash/60 transition-colors"
-        >
-          <SlidersHorizontal className="w-[15px] h-[15px] text-ink-3 shrink-0" />
-          <span className="truncate">Agent Settings</span>
-        </button>
         <button
           onClick={() => openOrFocusTool('settings', 'Settings')}
           aria-current={activeToolId === 'settings' ? 'page' : undefined}

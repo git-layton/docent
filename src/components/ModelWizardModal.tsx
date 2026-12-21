@@ -17,11 +17,14 @@ interface ModelWizardModalProps {
   onAddSingleLLM: (model: any) => void;
 }
 
+// Comprehension-first order (docs/docent-direction.md decision 4): the cloud "mind" is an
+// OPTIONAL upgrade over the local default, and these lead because they're sharpest at the
+// understanding/judgment a guide needs — Claude, then Gemini (context + vision), then Kimi.
 const CLOUD_PROVIDERS = [
-  { value: 'openai',      label: 'OpenAI' },
   { value: 'anthropic',   label: 'Anthropic (Claude)' },
   { value: 'google',      label: 'Google (Gemini)' },
   { value: 'moonshot',    label: 'Moonshot (Kimi)' },
+  { value: 'openai',      label: 'OpenAI' },
   { value: 'huggingface', label: 'Hugging Face' },
 ];
 
@@ -93,7 +96,7 @@ export function ModelWizardModal({
 
   const currentProvider = CLOUD_PROVIDERS.some(p => p.value === editingModel.provider)
     ? editingModel.provider
-    : 'google';
+    : 'anthropic';
 
   // Auto-select first recommended model when the advanced cloud form opens or the provider changes
   useEffect(() => {
