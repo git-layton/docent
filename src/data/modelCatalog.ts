@@ -377,43 +377,46 @@ export function recommendSetup(
       reason: 'Local models run on Apple Silicon — on this Mac a cloud model is the best path.',
     };
   }
-  if (gb < MIN_LOCAL_GB) {
-    return {
-      kind: 'cloud',
-      reason: `Your Mac has ${Math.round(gb)}GB RAM — not quite enough for a capable local model. A cloud model is faster and needs no download.`,
-    };
-  }
-
   const ramGb = Math.floor(gb);
-  // Largest model that runs at the engine's full 32K context with full-precision KV
-  // (what the runtime does today) inside a conservative budget. Models that would
-  // need reduced context or 8-bit KV to fit are NOT auto-recommended — they show up
-  // in "see all" with an honest per-Mac label instead. (MIN_RECOMMEND_CONTEXT_K and
-  // the 8-bit path stay wired into fitOnMac for that labelling + a future opt-in.)
-  void MIN_RECOMMEND_CONTEXT_K;
-  const runnable = MODEL_CATALOG
-    .filter(m => !m.gated && (!role || m.role === role))
+  void MIN_LOCAL_GB; void MIN_RECOMMEND_CONTEXT_K;
+  // Docent's work is finding, surfacing and polishing the user's OWN stuff — not heavy
+  // reasoning — so a SMALL local model is the right default, and we keep people LOCAL
+  // wherever the Mac can physically run one. The general path never surfaces a Coder-role
+  // model; those reach users only through the Code-panel nudge (the `role` argument).
+  const withFit = MODEL_CATALOG
+    .filter(m => !m.gated && (role ? m.role === role : m.role !== 'Coder'))
     .map(m => ({ m, fit: fitOnMac(m, ramGb) }))
-    .filter(({ fit }) => fit.fits && fit.contextK >= 32 && !fit.kv8bit);
+    .filter(({ fit }) => fit.fits);
 
-  if (runnable.length === 0) {
+  // Cloud is the fallback ONLY when the Mac can't fit any local model at all (very low
+  // RAM) — never a "your Mac is too weak for a good model" nudge, which is backwards for
+  // what Docent actually does.
+  if (withFit.length === 0) {
     return {
       kind: 'cloud',
-      reason: `Your ${ramGb}GB Mac can't comfortably run a local model at a useful context — a cloud model is the better fit.`,
+      reason: `This Mac doesn't have the RAM to run even a small local model — connect a cloud model instead.`,
     };
   }
 
-  // Prioritize SPEED as the most important factor. Instead of maxing out the user's 
-  // RAM with a massive, slow model, we look for a highly-capable primary model in 
-  // the fast "sweet spot" (under 10GB) first. We ALSO explicitly prioritize multimodal
-  // models (Vision + Audio) as the first recommendation.
+  // Prefer models that run at the engine's full 32K context with full-precision KV, but
+  // fall back to reduced context / 8-bit KV before ever steering a smaller Mac to cloud.
+  const full = withFit.filter(({ fit }) => fit.contextK >= 32 && !fit.kv8bit);
+  // That fallback is for the everyday default only. A role request (the coder nudge) stays
+  // strict: a coder squeezed into 4K of context is not worth suggesting.
+  const pool = full.length > 0 || role ? full : withFit;
+  if (pool.length === 0) {
+    return { kind: 'cloud', reason: `No ${role} model runs comfortably on this ${ramGb}GB Mac.` };
+  }
+
+  // Prioritize SPEED: a capable primary model in the fast sweet spot (<10GB), multimodal
+  // first; then the largest small model that fits, then the smallest overall.
   const chosen =
-    runnable.find(({ m }) => m.primary && m.vision && m.audio && m.sizeMb < 10000) ??
-    runnable.find(({ m }) => m.primary && m.vision && m.sizeMb < 10000) ??
-    runnable.find(({ m }) => m.primary && m.sizeMb < 10000) ??
-    runnable.find(({ m }) => m.primary) ??
-    runnable.filter(({ m }) => m.sizeMb < 10000).sort((a, b) => b.m.sizeMb - a.m.sizeMb)[0] ??
-    runnable.sort((a, b) => a.m.sizeMb - b.m.sizeMb)[0];
+    pool.find(({ m }) => m.primary && m.vision && m.audio && m.sizeMb < 10000) ??
+    pool.find(({ m }) => m.primary && m.vision && m.sizeMb < 10000) ??
+    pool.find(({ m }) => m.primary && m.sizeMb < 10000) ??
+    pool.find(({ m }) => m.primary) ??
+    pool.filter(({ m }) => m.sizeMb < 10000).sort((a, b) => b.m.sizeMb - a.m.sizeMb)[0] ??
+    pool.sort((a, b) => a.m.sizeMb - b.m.sizeMb)[0];
 
   return {
     kind: 'local',

@@ -14,9 +14,11 @@ const recCoder = (gb: number) => recommendSetup({ totalMb: mb(gb), isAppleSilico
 // ---------------------------------------------------------------------------
 
 describe('recommendSetup — memory-computed local picks (Apple Silicon)', () => {
-  it('8GB → cloud (no model runs at full context in a conservative budget)', () => {
+  it('8GB → a small local model (stays local — Docent only needs to find/surface/polish)', () => {
     const rec = recLocal(8)
-    expect(rec.kind).toBe('cloud')
+    if (rec.kind !== 'local') throw new Error('expected local')
+    expect(fitOnMac(rec.recommended, 8).fits).toBe(true)
+    expect(rec.recommended.role).not.toBe('Coder')
   })
 
   it('16GB → Qwen3 8B (current-gen)', () => {
@@ -65,6 +67,10 @@ describe('recommendSetup — memory-computed local picks (Apple Silicon)', () =>
       expect(rec.recommended.role).toBe('Coder')
       expect(fitOnMac(rec.recommended, gb).fits).toBe(true)
     }
+  })
+
+  it('a coder is never suggested at reduced context on a smaller Mac', () => {
+    for (const gb of [8, 16, 24]) expect(recCoder(gb).kind).toBe('cloud')
   })
 
   it('96GB → Fast Multimodal (Gemma 4 12B) remains the default for speed and vision', () => {

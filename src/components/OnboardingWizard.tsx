@@ -770,7 +770,7 @@ function StepModel({ onNext, onSkip }: { onNext: () => void; onSkip: () => void 
                 <span className="text-micro font-black uppercase tracking-widest px-1.5 py-0.5 rounded-full bg-secondary/15 text-secondary shrink-0">Private</span>
                 {localPick && <span className="text-micro font-black uppercase tracking-widest px-1.5 py-0.5 rounded-full bg-accent text-on-accent shrink-0">Recommended</span>}
               </div>
-              <p className="text-xs text-ink-2 leading-relaxed flex-1">Private and free, works offline — nothing leaves your Mac. The best models need a powerful Mac.</p>
+              <p className="text-xs text-ink-2 leading-relaxed flex-1">Private and free, works offline — nothing leaves your Mac. Docent's work is light, so a small local model is all it needs.</p>
               {recModel ? (
                 <>
                   <div className="rounded-xl bg-inset border border-edge px-3 py-2">

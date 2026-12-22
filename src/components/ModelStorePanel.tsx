@@ -283,7 +283,7 @@ export function ModelStorePanel({ ramMb, isAppleSilicon, onModelReady, onDownloa
       return (
         <div className="space-y-2">
           <p className="text-xs text-ink-2 leading-relaxed rounded-xl bg-inset border border-edge px-3 py-2.5">
-            Your {ramGb}GB Mac is below what a capable local model comfortably needs — a cloud model is the better fit. You can still import one below.
+            {rec.reason} You can still connect one below.
           </p>
           {importRow}
         </div>
